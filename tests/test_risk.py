@@ -1,22 +1,24 @@
-from datetime import date
+from datetime import date, time
 
 import pytest
 
-from bot.risk import AccountState, Idea, Position, evaluate, evaluate_batch, trading_days_between
+from bot.risk import (AccountState, Idea, Position, evaluate, evaluate_batch, overnight_keepers,
+                      planned_exit_date, trailing_stop)
 
 TODAY = date(2026, 12, 7)  # a Monday
 
 
 def state(**kw):
     base = dict(equity=500.0, cash=500.0, positions=[], peak_equity=500.0, equity_5d_ago=500.0,
-                trades_last_7d=0, regime_bull=True)
+                trades_today=0, regime_bull=True, equity_day_open=500.0)
     base.update(kw)
     return AccountState(**base)
 
 
 def idea(**kw):
-    base = dict(symbol="XYZ", sector="Industrials", entry=40.0, stop=36.8, conviction=8,
-                skeptic_veto=False, next_earnings="2027-02-01", target=48.0)
+    # $20 stock, intraday stop 2% below, target 2.5R
+    base = dict(symbol="XYZ", sector="Industrials", entry=20.0, stop=19.6, conviction=7,
+                skeptic_veto=False, next_earnings="2027-02-01", target=21.0, style="intraday", spread_pct=0.05)
     base.update(kw)
     return Idea(**base)
 
@@ -24,75 +26,107 @@ def idea(**kw):
 def test_worked_example_500_account(cfg):
     d = evaluate(cfg, state(), idea(), TODAY)
     assert d.approved, d.reasons
-    # risk budget 1.5% of 500 = 7.50; 3.20 risk/share -> 2 shares; position cap 150 -> 3 shares
-    assert d.qty == 2
-    assert d.risk_dollars == pytest.approx(6.40)
-    assert [l.qty for l in d.legs] == [1, 1]
-    assert d.legs[0].take_profit == pytest.approx(46.40)   # 2R
-    assert d.legs[1].take_profit == pytest.approx(52.80)   # 4R
+    # risk budget 3% of 500 = 15; 0.40 risk/share -> 37 shares; 40% cap = $200 -> 10 shares
+    assert d.qty == 10
+    assert d.risk_dollars == pytest.approx(4.0)
+    assert [l.qty for l in d.legs] == [5, 5]
+    assert d.legs[0].take_profit == pytest.approx(20.8)   # 2R
+    assert d.legs[1].take_profit == pytest.approx(21.2)   # 3R
 
 
 def test_loss_never_exceeds_risk_budget(cfg):
-    for entry, stop in [(12, 11.2), (25, 23.5), (60, 55), (140, 130)]:
-        d = evaluate(cfg, state(), idea(entry=entry, stop=stop, target=entry + 3 * (entry - stop)), TODAY)
-        if d.approved:
-            assert d.risk_dollars <= 500 * 0.015 + 1e-9
-            assert d.cost <= 500 * 0.30 + 1e-9
+    for entry, stop, style in [(6, 5.9, "intraday"), (25, 24.4, "intraday"), (60, 57, "swing"), (140, 133, "swing")]:
+        d = evaluate(cfg, state(), idea(entry=entry, stop=stop, style=style, target=entry + 3 * (entry - stop)), TODAY)
+        assert d.approved, (entry, d.reasons)
+        assert d.risk_dollars <= 500 * 0.03 + 1e-9
+        assert d.cost <= 500 * 0.40 + 1e-9
 
 
 def test_expensive_stock_rejected(cfg):
-    d = evaluate(cfg, state(), idea(entry=400, stop=370, target=470), TODAY)
-    assert not d.approved
-    assert any("0 shares" in r for r in d.reasons)
+    d = evaluate(cfg, state(), idea(entry=400, stop=392, target=420), TODAY)
+    assert not d.approved and any("0 shares" in r for r in d.reasons)
 
 
-def test_stop_too_wide_and_too_tight(cfg):
-    assert any("max is 10" in r for r in evaluate(cfg, state(), idea(stop=34), TODAY).reasons)
-    assert any("too tight" in r for r in evaluate(cfg, state(), idea(stop=39.5), TODAY).reasons)
+def test_stop_bands_by_style(cfg):
+    assert any("max for intraday is 3" in r for r in evaluate(cfg, state(), idea(stop=19.0), TODAY).reasons)
+    assert any("min for intraday is 1" in r for r in evaluate(cfg, state(), idea(stop=19.9), TODAY).reasons)
+    assert evaluate(cfg, state(), idea(stop=19.0, target=22.5, style="swing"), TODAY).approved  # 5% swing stop
+    assert any("min for swing is 3" in r for r in evaluate(cfg, state(), idea(style="swing"), TODAY).reasons)
+    assert any("max for swing is 6" in r for r in
+               evaluate(cfg, state(), idea(stop=18.6, target=24, style="swing"), TODAY).reasons)
+    assert not evaluate(cfg, state(), idea(style="daytrade"), TODAY).approved
 
 
 def test_reward_risk_and_conviction(cfg):
-    assert not evaluate(cfg, state(), idea(target=44), TODAY).approved
-    assert not evaluate(cfg, state(), idea(conviction=6), TODAY).approved
+    assert not evaluate(cfg, state(), idea(target=20.7), TODAY).approved
+    assert evaluate(cfg, state(), idea(conviction=6), TODAY).approved
+    assert not evaluate(cfg, state(), idea(conviction=5), TODAY).approved
     assert not evaluate(cfg, state(), idea(skeptic_veto=True), TODAY).approved
 
 
-def test_earnings_blackout(cfg):
-    assert not evaluate(cfg, state(), idea(next_earnings="2026-12-14"), TODAY).approved
+def test_earnings_inside_the_hold(cfg):
+    assert not evaluate(cfg, state(), idea(next_earnings="2026-12-07"), TODAY).approved
+    assert evaluate(cfg, state(), idea(next_earnings="2026-12-08"), TODAY).approved          # intraday: after today
+    assert not evaluate(cfg, state(), idea(next_earnings="2026-12-09", style="swing", stop=19.2, target=22), TODAY).approved
+    assert evaluate(cfg, state(), idea(next_earnings="2026-12-10", style="swing", stop=19.2, target=22), TODAY).approved
     assert not evaluate(cfg, state(), idea(next_earnings=None), TODAY).approved
-    assert evaluate(cfg, state(), idea(next_earnings="2026-12-28"), TODAY).approved
+    assert planned_exit_date("swing", date(2026, 12, 11)) == date(2026, 12, 15)  # Fri -> Tue
 
 
-def test_kill_switch_and_weekly_pause(cfg):
-    assert not evaluate(cfg, state(equity=420, cash=420, peak_equity=500), idea(), TODAY).approved
-    assert not evaluate(cfg, state(equity=470, cash=470, equity_5d_ago=495), idea(), TODAY).approved
+def test_spread_check(cfg):
+    assert not evaluate(cfg, state(), idea(spread_pct=0.25), TODAY).approved
+    assert not evaluate(cfg, state(), idea(spread_pct=None), TODAY).approved
+    assert evaluate(cfg, state(), idea(spread_pct=0.2), TODAY).approved
+
+
+def test_catalyst_run_limit(cfg):
+    assert evaluate(cfg, state(), idea(catalyst="insider_buy", catalyst_run_pct=3.0), TODAY).approved
+    assert not evaluate(cfg, state(), idea(catalyst="insider_buy", catalyst_run_pct=5.0), TODAY).approved
+    assert not evaluate(cfg, state(), idea(catalyst="13d", catalyst_run_pct=None), TODAY).approved
+
+
+def test_kill_switch_daily_stop_and_5day_pause(cfg):
+    assert not evaluate(cfg, state(equity=395, cash=395, peak_equity=500, equity_day_open=396), idea(), TODAY).approved
+    assert not evaluate(cfg, state(equity=474, cash=474, equity_day_open=500), idea(), TODAY).approved  # -5.2% today
+    assert evaluate(cfg, state(equity=480, cash=480, equity_day_open=500, equity_5d_ago=500), idea(), TODAY).approved
+    assert not evaluate(cfg, state(equity=480, cash=480, equity_day_open=480, equity_5d_ago=525), idea(), TODAY).approved
     assert not evaluate(cfg, state(halted_reason="tripped"), idea(), TODAY).approved
+    assert not evaluate(cfg, state(daily_stop_reason="down 5%"), idea(), TODAY).approved
     cfg["mode"] = "halt"
     assert not evaluate(cfg, state(), idea(), TODAY).approved
 
 
+def test_entry_window(cfg):
+    assert not evaluate(cfg, state(clock=time(9, 35)), idea(), TODAY).approved
+    assert evaluate(cfg, state(clock=time(9, 40)), idea(), TODAY).approved
+    assert evaluate(cfg, state(clock=time(15, 19)), idea(), TODAY).approved
+    assert not evaluate(cfg, state(clock=time(15, 20)), idea(), TODAY).approved
+
+
+def test_weak_spy_blocks_intraday_only(cfg):
+    assert not evaluate(cfg, state(spy_weak_today=True), idea(), TODAY).approved
+    assert evaluate(cfg, state(spy_weak_today=True), idea(style="swing", stop=19.2, target=22), TODAY).approved
+
+
 def test_drawdown_halves_size(cfg):
-    d = evaluate(cfg, state(equity=455, cash=455, peak_equity=500, equity_5d_ago=460),
-                 idea(entry=20, stop=18.8, target=24), TODAY)
+    d = evaluate(cfg, state(equity=445, cash=445, peak_equity=500, equity_5d_ago=450, equity_day_open=450),
+                 idea(), TODAY)
     assert d.approved, d.reasons
-    full = evaluate(cfg, state(), idea(entry=20, stop=18.8, target=24), TODAY)
-    assert d.qty < full.qty
+    assert d.qty < evaluate(cfg, state(), idea(), TODAY).qty
 
 
 def test_bear_market_limits(cfg):
-    held = [Position("AAA", 100, "Energy")]
-    d = evaluate(cfg, state(regime_bull=False, positions=held, cash=400), idea(), TODAY)
-    assert not d.approved and any("max is 1" in r for r in d.reasons)
+    held = [Position("AAA", 100, "Energy"), Position("BBB", 100, "Utilities")]
+    d = evaluate(cfg, state(regime_bull=False, positions=held, cash=300), idea(), TODAY)
+    assert not d.approved and any("max is 2" in r for r in d.reasons)
 
 
 def test_position_and_sector_limits(cfg):
-    held = [Position(s, 100, f"S{s}") for s in ("A", "B", "C")]
-    assert not evaluate(cfg, state(positions=held, cash=200), idea(), TODAY).approved
-    same_sector = [Position("A", 150, "Industrials")]
-    d = evaluate(cfg, state(positions=same_sector, cash=350), idea(entry=20, stop=18.8, target=24), TODAY)
-    assert d.approved and d.qty == 1  # sector cap 175 - 150 held = 25 of room -> one $20 share
-    d = evaluate(cfg, state(positions=[Position("A", 170, "Industrials")], cash=330),
-                 idea(entry=20, stop=18.8, target=24), TODAY)
+    held = [Position(s, 50, f"S{s}") for s in ("A", "B", "C", "D")]
+    assert not evaluate(cfg, state(positions=held, cash=300), idea(), TODAY).approved
+    d = evaluate(cfg, state(positions=[Position("A", 230, "Industrials")], cash=270), idea(), TODAY)
+    assert d.approved and d.qty == 1  # sector cap 250 - 230 held = 20 of room -> one $20 share
+    d = evaluate(cfg, state(positions=[Position("A", 240, "Industrials")], cash=260), idea(), TODAY)
     assert not d.approved and any("sector cap" in r for r in d.reasons)
 
 
@@ -101,28 +135,44 @@ def test_already_holding(cfg):
 
 
 def test_cash_floor(cfg):
-    d = evaluate(cfg, state(cash=60), idea(entry=20, stop=18.8, target=24), TODAY)
-    # 60 cash - 50 floor = 10 spendable -> 0 shares of a $20 stock
-    assert not d.approved
+    assert not evaluate(cfg, state(cash=60), idea(), TODAY).approved  # 60 - 50 floor -> 0 shares at $20
 
 
-def test_weekly_trade_cap(cfg):
-    assert not evaluate(cfg, state(trades_last_7d=2), idea(), TODAY).approved
+def test_daily_trade_cap(cfg):
+    assert evaluate(cfg, state(trades_today=5), idea(), TODAY).approved
+    assert not evaluate(cfg, state(trades_today=6), idea(), TODAY).approved
 
 
 def test_batch_respects_limits_across_ideas(cfg):
-    ideas = [idea(symbol=s, sector=f"Sec{s}", entry=20, stop=18.8, target=24, conviction=c)
-             for s, c in (("A", 7), ("B", 9), ("C", 8))]
-    ds = evaluate_batch(cfg, state(), ideas, TODAY)
-    approved = [d.symbol for d in ds if d.approved]
-    assert approved == ["B", "C"]  # best conviction first, weekly cap of 2
-
-
-def test_trading_days():
-    assert trading_days_between(date(2026, 12, 4), date(2026, 12, 7)) == 1  # Fri -> Mon
-    assert trading_days_between(date(2026, 12, 7), date(2026, 12, 21)) == 10
+    ideas = [idea(symbol=s, sector=f"Sec{s}", conviction=c) for s, c in (("A", 7), ("B", 9), ("C", 8))]
+    ds = evaluate_batch(cfg, state(trades_today=4), ideas, TODAY)
+    assert [d.symbol for d in ds if d.approved] == ["B", "C"]  # best conviction first, daily cap of 6
 
 
 def test_etf_skips_earnings_check(cfg):
     assert evaluate(cfg, state(), idea(asset_type="etf", next_earnings=None), TODAY).approved
-    assert not evaluate(cfg, state(), idea(asset_type="stock", next_earnings=None), TODAY).approved
+
+
+def test_overnight_keepers(cfg):
+    h = [{"symbol": "A", "style": "swing", "market_value": 150, "unrealized_pl": 6},
+         {"symbol": "B", "style": "swing", "market_value": 100, "unrealized_pl": 1},
+         {"symbol": "C", "style": "swing", "market_value": 100, "unrealized_pl": 0},
+         {"symbol": "D", "style": "intraday", "market_value": 50, "unrealized_pl": 9},
+         {"symbol": "E", "style": "swing", "market_value": 50, "unrealized_pl": -1}]
+    # 50% of 500 = 250 room: A (150) + B (100) fit; C would exceed both the room and the 2-position cap
+    assert overnight_keepers(cfg, 500, h) == {"A", "B"}
+    assert overnight_keepers(cfg, 500, [h[2]]) == {"C"}  # flat counts
+    assert overnight_keepers(cfg, 500, [h[3], h[4]]) == set()
+
+
+def test_trailing_stop(cfg):
+    # no move before +1R
+    assert trailing_stop(cfg, "intraday", 19.6, 20, 0.4, 20.3, 20.2, 0.05, 1.0, 19.5) == 19.6
+    # +1R reached: trail 2 x 5-min ATR below the price, capped at 99% of it
+    assert trailing_stop(cfg, "intraday", 19.6, 20, 0.4, 20.6, 20.6, 0.15, 1.0, 19.5) == pytest.approx(20.3, abs=0.011)
+    assert trailing_stop(cfg, "intraday", 19.6, 20, 0.4, 20.5, 20.45, 0.05, 1.0, 19.5) == pytest.approx(20.25)  # 1% cap binds
+    # swing trails 1.5 x daily ATR below the last close, floored at breakeven
+    assert trailing_stop(cfg, "swing", 19.0, 20, 1.0, 21.2, 21.0, 0.05, 1.0, 21.0) == pytest.approx(20.0)
+    # never above 99% of price, never down
+    assert trailing_stop(cfg, "intraday", 20.0, 20, 0.4, 21, 20.5, 0.001, 1.0, 20.5) == pytest.approx(20.3, abs=0.011)
+    assert trailing_stop(cfg, "intraday", 20.4, 20, 0.4, 21, 20.2, 0.5, 1.0, 20.2) == 20.4

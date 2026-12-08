@@ -19,7 +19,7 @@ def data_dir() -> Path:
     if env:
         d = Path(env)
     elif PROJECT_FILES.is_dir():
-        d = PROJECT_FILES / "trading-bot" / "live-state"
+        d = PROJECT_FILES / "day-trading-bot" / "live-state"  # never the swing bot's folder
     else:
         d = ROOT
     d.mkdir(parents=True, exist_ok=True)

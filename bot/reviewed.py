@@ -1,4 +1,4 @@
-"""Remember which symbols the agents reviewed recently so hourly scans don't redo the work."""
+"""Remember which symbols the agents reviewed today so the 10-minute scans don't redo the work."""
 from __future__ import annotations
 
 import json
@@ -26,3 +26,8 @@ def mark(symbols: list[str], today: date) -> None:
 def recent(cooldown_days: int, today: date) -> set[str]:
     cutoff = (today - timedelta(days=cooldown_days)).isoformat()
     return {k for k, v in load().items() if v >= cutoff}
+
+
+def today_set(today: date) -> set[str]:
+    """Symbols reviewed today: skipped for the rest of the trading day."""
+    return recent(0, today)

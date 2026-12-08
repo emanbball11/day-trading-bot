@@ -8,7 +8,6 @@ from . import journal
 from .alpaca import Alpaca
 from .paths import DATA
 from .monitor import stats
-from .risk import trading_days_between
 from .state import budget, regime
 
 ET = ZoneInfo("America/New_York")
@@ -37,7 +36,7 @@ def build(cfg: dict, api: Alpaca) -> str:
     events = [r for r in journal.read() if _et_date(r["ts"]) == today.isoformat()]
     s = stats()
 
-    L = [f"# Trading bot daily report: {today:%A, %B %-d, %Y}", "",
+    L = [f"# Day trading bot daily report: {today:%A, %B %-d, %Y}", "",
          f"Mode: **{cfg['mode']}**, {'autonomous' if not cfg['require_approval'] else 'approval required'}.", "",
          "## Account", "",
          "| | Value |", "| --- | --- |",
@@ -46,17 +45,22 @@ def build(cfg: dict, api: Alpaca) -> str:
          f"| Since start | {'+' if equity >= start else '-'}${abs(equity - start):,.2f} ({100 * (equity / start - 1):+.2f}%) |",
          f"| Bot cash | ${float(acct['cash']):,.2f} |",
          f"| Drawdown from peak | {100 * (1 - equity / peak):.1f}% (kill switch at {cfg['circuit_breakers']['drawdown_kill_switch_pct']}%) |",
+         f"| Today vs daily stop | {100 * (equity / b['day_open'] - 1):+.2f}% (daily stop at -{cfg['circuit_breakers']['daily_loss_stop_pct']}%) |" if b.get("day_open") else "| Today vs daily stop | n/a |",
          f"| Market regime | {'Bullish' if reg['bull'] else 'Bearish'}: SPY {reg['close']} vs 200-day {reg['sma']}, max {reg['max_positions']} positions |",
          ""]
     halt = journal.halted()
     if halt:
         L += [f"**KILL SWITCH ON:** {halt}. No new trades until state/halt.json is deleted.", ""]
+    from .state import daily_stop
+    ds = daily_stop(today.isoformat())
+    if ds:
+        L += [f"**DAILY STOP HIT:** {ds}. No new entries for the rest of the day.", ""]
 
     def section(title, rows):
         nonlocal L
         L += [f"## {title}", ""] + (rows or ["None today."]) + [""]
 
-    bought = [f"- **{e['symbol']}**: {e['qty']} shares, limit ${e['entry']}, stop ${e['stop']}, "
+    bought = [f"- **{e['symbol']}** ({e.get('style', 'intraday')}): {e['qty']} shares, limit ${e['entry']}, stop ${e['stop']}, "
               f"max loss ${e['risk_dollars']}. {e.get('thesis', '')}" for e in events if e["event"] == "submitted"]
     filled = [f"- **{e['symbol']}** filled at ${e['fill_price']}" for e in events if e["event"] == "filled"]
     section("Bought", bought + filled)
@@ -64,10 +68,18 @@ def build(cfg: dict, api: Alpaca) -> str:
     for e in events:
         if e["event"] == "exited":
             word = "Won" if e["pnl"] > 0 else "Lost" if e["pnl"] < 0 else "Flat"
+            rm = f"{e['r_multiple']:+.2f}R" if e.get("r_multiple") is not None else "R n/a"
             closed.append(f"- **{e['symbol']}**: {word} ${abs(e['pnl']):,.2f} "
-                          f"({e['r_multiple']:+.2f}R), sold {e['qty']:g} at ${e['exit_price']}")
-        elif e["event"] == "time_exit":
-            closed.append(f"- **{e['symbol']}**: closed after {e['days_held']} trading days (time limit)")
+                          f"({rm}), sold {e['qty']:g} at ${e['exit_price']}"
+                          + (f" after {e['hours_held']:.1f} hours" if e.get("hours_held") is not None else ""))
+        elif e["event"] == "time_exit_48h":
+            closed.append(f"- **{e['symbol']}**: sold at the 48-hour time limit")
+        elif e["event"] == "intraday_closeout":
+            closed.append(f"- **{e['symbol']}**: sold at the 3:45 PM close-out ({e.get('reason', '')})")
+        elif e["event"] == "daily_stop_exit":
+            closed.append(f"- **{e['symbol']}**: sold by the daily loss stop")
+        elif e["event"] == "manual_exit":
+            closed.append(f"- **{e['symbol']}**: sold on news ({e.get('reason', '')})")
     section("Sold", closed)
     other = [f"- {e['symbol']}: stop raised {e['old_stop']} to {e['new_stop']}" for e in events if e["event"] == "stop_moved"]
     other += [f"- {e['symbol']}: entry not filled, cancelled" for e in events if e["event"] == "entry_expired"]
@@ -83,22 +95,26 @@ def build(cfg: dict, api: Alpaca) -> str:
     for p in api.positions():
         sym = p["symbol"]
         t = open_t.get(sym, {})
-        days = trading_days_between(datetime.fromisoformat(t["fill_date"]).date(), today) if t.get("fill_date") else "?"
+        hrs = (f"{(datetime.now(timezone.utc) - datetime.fromisoformat(t['fill_time'].replace('Z', '+00:00'))).total_seconds() / 3600:.1f}"
+               if t.get("fill_time") else "?")
+        style = t.get("style", "?")
         rows.append(f"| {sym} | {float(p['qty']):g} | ${float(p['avg_entry_price']):,.2f} | ${float(p['current_price']):,.2f} "
                     f"| {'+' if float(p['unrealized_pl']) >= 0 else '-'}${abs(float(p['unrealized_pl'])):,.2f} "
-                    f"({100 * float(p['unrealized_plpc']):+.1f}%) | {('$%.2f' % stops[sym]) if sym in stops else 'NONE'} | {days} |")
+                    f"({100 * float(p['unrealized_plpc']):+.1f}%) | {('$%.2f' % stops[sym]) if sym in stops else 'NONE'} | {style} | {hrs} |")
     L += ["## Holding", ""]
-    L += (["| Symbol | Shares | Entry | Price | Unrealized | Stop | Days held |",
-           "| --- | --- | --- | --- | --- | --- | --- |"] + rows) if rows else ["No open positions."]
+    L += (["Held overnight (swing trades that met the overnight rules):", "",
+           "| Symbol | Shares | Entry | Price | Unrealized | Stop | Style | Hours held |",
+           "| --- | --- | --- | --- | --- | --- | --- | --- |"] + rows) if rows else ["No open positions (nothing held overnight)."]
     L += [""]
 
     scans = [e for e in events if e["event"] == "scan"]
     reviewed = sum(len(e.get("symbols", [])) for e in events if e["event"] == "scan_reviewed")
     L += ["## Scanning", "",
-          f"{len(scans)} scans today; {reviewed} new names reviewed by the agents." if scans else "No scans logged today.", ""]
+          f"{len(scans)} scans today; {reviewed} names reviewed by the agents; "
+          f"{sum(1 for e in events if e['event'] == 'submitted')} trades placed." if scans else "No scans logged today.", ""]
     L += ["## All-time record", "",
           f"{s['closed_trades']} closed trades" + (f", {s['win_rate_pct']}% winners, average {s['average_r']:+.2f}R, "
-                                                    f"total ${s['total_pnl']:,.2f}" if s["closed_trades"] else ""), "",
+                                                    f"total ${s['total_pnl']:,.2f}, average hold {s['average_hours_held']} hours" if s["closed_trades"] else ""), "",
           "_Paper trading. Not financial advice._"]
     md = "\n".join(L) + "\n"
     out = DATA / "reports" / f"{today.isoformat()}.md"

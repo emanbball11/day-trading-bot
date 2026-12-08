@@ -1,6 +1,7 @@
 # Morning execution (weekdays, 9:45 AM Eastern)
 
-Only needed when `require_approval: true`. In autonomous mode the hourly scan executes trades itself.
+Not scheduled for this bot: approval mode is off, and a 10-minute proposal can't wait for a merge.
+Kept for parity with the swing bot in case `require_approval` is ever switched on.
 
 Follow CLAUDE.md strictly. You are only a runner here: no analysis, no judgment calls about trades.
 

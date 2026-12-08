@@ -4,15 +4,18 @@ from __future__ import annotations
 import csv
 import json
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from . import journal
 from .alpaca import Alpaca
 from .config import ROOT
 from .paths import DATA
-from .indicators import sma
-from .risk import AccountState, Position
+from .indicators import sma, split_sessions, vwap
+from .risk import AccountState, Position, clock_of
 
-CLIENT_PREFIX = "swb-"
+ET = ZoneInfo("America/New_York")
+DAILY_STOP = DATA / "state" / "daily_stop.json"
+CLIENT_PREFIX = "dtb-"  # the swing bot uses "swb-"; never touch its orders
 
 
 def universe(cfg: dict) -> dict[str, dict]:
@@ -25,14 +28,30 @@ def universe(cfg: dict) -> dict[str, dict]:
 
 
 def regime(cfg: dict, api: Alpaca) -> dict:
+    """Daily regime (SPY vs its 200-day average) plus today's intraday weakness check."""
     cb = cfg["circuit_breakers"]
     sym = cb["regime_symbol"]
-    bars = api.daily_bars([sym], days=int(cb["regime_sma_days"] * 1.6))[sym]
+    now = datetime.now(ET)
+    bars = [b for b in api.daily_bars([sym], days=int(cb["regime_sma_days"] * 1.6))[sym]
+            if b["t"][:10] < now.date().isoformat()]  # completed days only
     closes = [b["c"] for b in bars]
     avg = sma(closes, cb["regime_sma_days"])
     bull = avg is not None and closes[-1] > avg
-    return {"symbol": sym, "close": round(closes[-1], 2), "sma": round(avg, 2) if avg else None,
-            "bull": bull, "max_positions": cfg["account"]["max_open_positions"] if bull else cb["bear_max_positions"]}
+    out = {"symbol": sym, "close": round(closes[-1], 2), "sma": round(avg, 2) if avg else None,
+           "bull": bull, "max_positions": cfg["account"]["max_open_positions"] if bull else cb["bear_max_positions"],
+           "spy_today_pct": None, "spy_vwap": None, "spy_weak_today": False}
+    try:
+        price = api.latest_trade(sym)
+        start = now.replace(hour=9, minute=30, second=0, microsecond=0)
+        b5 = split_sessions(api.intraday_bars([sym], start.astimezone(timezone.utc)).get(sym, []),
+                            now.date().isoformat())[2]  # regular session only
+        vw = vwap(b5)
+        chg = 100 * (price / closes[-1] - 1)
+        out.update(spy_price=round(price, 2), spy_today_pct=round(chg, 2), spy_vwap=round(vw, 2) if vw else None,
+                   spy_weak_today=bool(vw and chg <= -cb["weak_day_spy_drop_pct"] and price < vw))
+    except Exception as e:  # noqa: BLE001  (outside market hours there may be no bars yet)
+        out["intraday_error"] = str(e)[:200]
+    return out
 
 
 def equity_history(api: Alpaca) -> tuple[float, float]:
@@ -72,21 +91,23 @@ def budget(cfg: dict, api: Alpaca, acct: dict | None = None, positions: list[dic
     if not cap:
         peak, eq5 = equity_history(api)
         return {"equity": real_equity, "cash": real_cash, "peak": max(peak, real_equity),
-                "equity_5d_ago": eq5, "real_equity": real_equity, "virtual": False}
+                "equity_5d_ago": eq5, "day_open": float(acct.get("last_equity") or real_equity),
+                "real_equity": real_equity, "virtual": False}
     realized = sum(r.get("pnl", 0) for r in journal.read() if r["event"] == "exited")
     unrealized = sum(float(p["unrealized_pl"]) for p in positions)
     cost_basis = sum(float(p["cost_basis"]) for p in positions)
     equity = min(cap + realized + unrealized, real_equity)
     cash = min(cap + realized - cost_basis, real_cash)
-    log = _equity_log()
-    vals = list(log.values())
+    today = datetime.now(ET).date().isoformat()
+    closes = [v for k, v in _equity_log().items() if k < today]  # completed days only
     return {"equity": round(equity, 2), "cash": round(cash, 2),
-            "peak": max(vals + [equity, float(cap)]),
-            "equity_5d_ago": vals[-5] if len(vals) >= 5 else float(cap),
+            "peak": max(closes + [equity, float(cap)]),
+            "equity_5d_ago": closes[-5] if len(closes) >= 5 else float(cap),
+            "day_open": closes[-1] if closes else float(cap),
             "real_equity": real_equity, "virtual": True}
 
 
-def build(cfg: dict, api: Alpaca, regime_info: dict | None = None) -> AccountState:
+def build(cfg: dict, api: Alpaca, regime_info: dict | None = None, use_clock: bool = True) -> AccountState:
     acct = api.account()
     uni = universe(cfg)
     positions = [Position(p["symbol"], abs(float(p["market_value"])), uni.get(p["symbol"], {}).get("sector", "Unknown"))
@@ -104,15 +125,31 @@ def build(cfg: dict, api: Alpaca, regime_info: dict | None = None) -> AccountSta
                 positions.append(Position(o["symbol"], cost, uni.get(o["symbol"], {}).get("sector", "Unknown")))
                 held.add(o["symbol"])
 
-    week_ago = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
-    recent = [o for o in api.orders("all", after=week_ago)
+    now = datetime.now(ET)
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    recent = [o for o in api.orders("all", after=midnight.astimezone(timezone.utc).isoformat())
               if (o.get("client_order_id") or "").startswith(CLIENT_PREFIX) and o["side"] == "buy"]
-    trades_7d = len({o["client_order_id"].rsplit("-", 1)[0] for o in recent})  # legs of one trade count once
+    trades_today = len({o["client_order_id"].rsplit("-", 1)[0] for o in recent})  # legs of one trade count once
 
     b = budget(cfg, api, acct)
     regime_info = regime_info or regime(cfg, api)
     return AccountState(
         equity=b["equity"], cash=b["cash"], positions=positions,
-        peak_equity=b["peak"], equity_5d_ago=b["equity_5d_ago"], trades_last_7d=trades_7d,
-        regime_bull=regime_info["bull"], halted_reason=journal.halted(), pending_cost=pending_cost,
+        peak_equity=b["peak"], equity_5d_ago=b["equity_5d_ago"], trades_today=trades_today,
+        regime_bull=regime_info["bull"], equity_day_open=b["day_open"], halted_reason=journal.halted(),
+        daily_stop_reason=daily_stop(now.date().isoformat()), pending_cost=pending_cost,
+        clock=clock_of(now) if use_clock else None, spy_weak_today=regime_info.get("spy_weak_today", False),
     )
+
+
+def daily_stop(day: str) -> str | None:
+    if DAILY_STOP.exists():
+        d = json.loads(DAILY_STOP.read_text())
+        if d.get("date") == day:
+            return d.get("reason", "daily stop")
+    return None
+
+
+def set_daily_stop(day: str, reason: str) -> None:
+    DAILY_STOP.parent.mkdir(parents=True, exist_ok=True)
+    DAILY_STOP.write_text(json.dumps({"date": day, "reason": reason}, indent=2) + "\n")

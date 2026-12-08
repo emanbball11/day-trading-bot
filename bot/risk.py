@@ -7,7 +7,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
+
+from .config import parse_hhmm
+
+STYLES = ("intraday", "swing")
 
 
 @dataclass
@@ -24,10 +28,14 @@ class AccountState:
     positions: list[Position]
     peak_equity: float
     equity_5d_ago: float
-    trades_last_7d: int
+    trades_today: int
     regime_bull: bool
-    halted_reason: str | None = None      # from state/halt.json (kill switch tripped)
+    equity_day_open: float = 0.0           # bot equity at the last close; 0 = unknown
+    halted_reason: str | None = None       # from state/halt.json (kill switch tripped)
+    daily_stop_reason: str | None = None   # from state/daily_stop.json, set by the monitor today
     pending_cost: float = 0.0              # open, unfilled entry orders
+    clock: time | None = None              # current US Eastern time; None skips the entry window (tests, dry runs)
+    spy_weak_today: bool = False           # SPY down 1%+ and below VWAP: no new intraday entries
 
 
 @dataclass
@@ -42,6 +50,10 @@ class Idea:
     thesis: str = ""
     target: float | None = None  # optional; first target is computed from R if absent
     asset_type: str = "stock"     # "stock" or "etf"; ETFs have no earnings reports
+    style: str = "intraday"       # "intraday" (out by 3:45 PM) or "swing" (up to 48 hours)
+    spread_pct: float | None = None       # bid-ask spread as % of price, filled in by code from a live quote
+    catalyst: str | None = None           # e.g. "insider_buy", "13d", "deal"; None = no big-money catalyst
+    catalyst_run_pct: float | None = None  # % move since the catalyst headline, measured by code
 
 
 @dataclass
@@ -58,6 +70,7 @@ class Decision:
     qty: int = 0
     entry: float = 0.0
     stop: float = 0.0
+    style: str = "intraday"
     risk_per_share: float = 0.0
     risk_dollars: float = 0.0
     cost: float = 0.0
@@ -65,37 +78,54 @@ class Decision:
     notes: list[str] = field(default_factory=list)
 
 
-def trading_days_between(start: date, end: date) -> int:
-    """Weekdays after start up to and including end (ignores holidays, so slightly conservative)."""
-    if end <= start:
-        return 0
-    days, d = 0, start
-    while d < end:
+def add_trading_days(start: date, n: int) -> date:
+    d = start
+    while n > 0:
         d += timedelta(days=1)
         if d.weekday() < 5:
-            days += 1
-    return days
+            n -= 1
+    return d
+
+
+def planned_exit_date(style: str, today: date) -> date:
+    """Last day the trade can still be open: today for intraday, two trading days later for swing (48h)."""
+    return today if style == "intraday" else add_trading_days(today, 2)
+
+
+def daily_loss_pct(st: AccountState) -> float:
+    if st.equity_day_open <= 0:
+        return 0.0
+    return 100 * (1 - st.equity / st.equity_day_open)
 
 
 def portfolio_gates(cfg: dict, st: AccountState) -> list[str]:
-    """Reasons no new trade may open today, regardless of the idea."""
-    cb, acct = cfg["circuit_breakers"], cfg["account"]
+    """Reasons no new trade may open right now, regardless of the idea."""
+    cb, acct, en = cfg["circuit_breakers"], cfg["account"], cfg["entry"]
     out = []
     if cfg["mode"] == "halt":
         out.append("config mode is halt")
     if st.halted_reason:
         out.append(f"kill switch is set: {st.halted_reason}")
+    if st.daily_stop_reason:
+        out.append(f"daily stop is set: {st.daily_stop_reason}")
     dd = drawdown_pct(st)
     if dd >= cb["drawdown_kill_switch_pct"]:
         out.append(f"drawdown {dd:.1f}% >= kill switch {cb['drawdown_kill_switch_pct']}%")
+    dl = daily_loss_pct(st)
+    if dl >= cb["daily_loss_stop_pct"]:
+        out.append(f"down {dl:.1f}% today >= daily stop {cb['daily_loss_stop_pct']}%")
     if st.equity_5d_ago > 0:
         wk = 100 * (st.equity / st.equity_5d_ago - 1)
-        if wk <= -cb["weekly_loss_pause_pct"]:
-            out.append(f"down {abs(wk):.1f}% this week >= pause {cb['weekly_loss_pause_pct']}%")
+        if wk <= -cb["five_day_loss_pause_pct"]:
+            out.append(f"down {abs(wk):.1f}% over 5 days >= pause {cb['five_day_loss_pause_pct']}%")
     if len(st.positions) >= max_positions(cfg, st):
         out.append(f"{len(st.positions)} positions open, max is {max_positions(cfg, st)}")
-    if st.trades_last_7d >= acct["max_new_trades_per_week"]:
-        out.append(f"{st.trades_last_7d} trades in the last 7 days, max is {acct['max_new_trades_per_week']}")
+    if st.trades_today >= acct["max_new_trades_per_day"]:
+        out.append(f"{st.trades_today} trades today, max is {acct['max_new_trades_per_day']}")
+    if st.clock is not None:
+        start, end = parse_hhmm(en["window_start"]), parse_hhmm(en["window_end"])
+        if not (start <= st.clock < end):
+            out.append(f"outside the entry window {en['window_start']} to {en['window_end']} ET")
     return out
 
 
@@ -125,12 +155,17 @@ def size_multiplier(cfg: dict, st: AccountState) -> tuple[float, list[str]]:
 def evaluate(cfg: dict, st: AccountState, idea: Idea, today: date | None = None) -> Decision:
     today = today or date.today()
     acct, ex, en = cfg["account"], cfg["exits"], cfg["entry"]
-    d = Decision(symbol=idea.symbol, approved=False, entry=round(idea.entry, 2), stop=round(idea.stop, 2))
+    d = Decision(symbol=idea.symbol, approved=False, entry=round(idea.entry, 2), stop=round(idea.stop, 2),
+                 style=idea.style)
     r = d.reasons
 
     r.extend(portfolio_gates(cfg, st))
     if any(p.symbol == idea.symbol for p in st.positions):
         r.append("already holding this symbol")
+    if idea.style not in STYLES:
+        r.append(f"style must be intraday or swing, got {idea.style!r}")
+        return d
+    band = ex[idea.style]
 
     # --- the idea itself
     if idea.entry < en["min_price"]:
@@ -140,19 +175,30 @@ def evaluate(cfg: dict, st: AccountState, idea: Idea, today: date | None = None)
         r.append("stop must be below entry")
         return d
     stop_pct = 100 * risk_ps / idea.entry
-    if stop_pct > ex["max_stop_pct"]:
-        r.append(f"stop is {stop_pct:.1f}% away, max is {ex['max_stop_pct']}%")
-    if stop_pct < ex["min_stop_pct"]:
-        r.append(f"stop is {stop_pct:.1f}% away, min is {ex['min_stop_pct']}% (too tight for a swing trade)")
+    if stop_pct > band["max_stop_pct"] + 1e-9:
+        r.append(f"stop is {stop_pct:.2f}% away, max for {idea.style} is {band['max_stop_pct']}%")
+    if stop_pct < band["min_stop_pct"] - 1e-9:
+        r.append(f"stop is {stop_pct:.2f}% away, min for {idea.style} is {band['min_stop_pct']}%")
     first_tp = idea.entry + ex["first_target_r"] * risk_ps
     if idea.target is not None:
         rr = (idea.target - idea.entry) / risk_ps
-        if rr < en["min_reward_risk"]:
+        if rr < en["min_reward_risk"] - 1e-9:
             r.append(f"reward/risk {rr:.2f} below {en['min_reward_risk']}")
     if idea.skeptic_veto:
         r.append("skeptic vetoed")
     if idea.conviction < en["min_conviction"]:
         r.append(f"conviction {idea.conviction} below {en['min_conviction']}")
+    if idea.spread_pct is None:
+        r.append("bid-ask spread unknown (no two-sided quote)")
+    elif idea.spread_pct > en["max_spread_pct"]:
+        r.append(f"bid-ask spread {idea.spread_pct:.2f}% above {en['max_spread_pct']}%")
+    if idea.style == "intraday" and st.spy_weak_today:
+        r.append("SPY is down on the day and below VWAP: no new intraday entries")
+    if idea.catalyst:
+        if idea.catalyst_run_pct is None:
+            r.append("catalyst trade but the move since the headline is unknown")
+        elif idea.catalyst_run_pct >= en["catalyst_max_run_pct"]:
+            r.append(f"already up {idea.catalyst_run_pct:.1f}% since the catalyst, max {en['catalyst_max_run_pct']}%")
     if idea.asset_type == "etf":
         pass
     elif not idea.next_earnings:
@@ -160,8 +206,9 @@ def evaluate(cfg: dict, st: AccountState, idea: Idea, today: date | None = None)
     else:
         try:
             ed = date.fromisoformat(idea.next_earnings)
-            if ed >= today and trading_days_between(today, ed) <= en["earnings_blackout_days"]:
-                r.append(f"earnings on {ed} is within {en['earnings_blackout_days']} trading days")
+            exit_by = planned_exit_date(idea.style, today)
+            if today <= ed <= exit_by:
+                r.append(f"earnings on {ed} falls inside the hold (planned exit by {exit_by})")
         except ValueError:
             r.append(f"bad earnings date {idea.next_earnings!r}")
 
@@ -179,7 +226,7 @@ def evaluate(cfg: dict, st: AccountState, idea: Idea, today: date | None = None)
     if qty < 1:
         limits = {"risk budget": qty_risk, "position cap": qty_cap, "cash floor": qty_cash, "sector cap": qty_sector}
         tight = min(limits, key=limits.get)
-        r.append(f"position rounds to 0 shares (limited by {tight}); stock too expensive for this account size")
+        r.append(f"position rounds to 0 shares (limited by {tight})")
 
     if r:
         return d
@@ -207,5 +254,48 @@ def evaluate_batch(cfg: dict, st: AccountState, ideas: list[Idea], today: date |
         if dec.approved:
             st.positions = st.positions + [Position(idea.symbol, dec.cost, idea.sector)]
             st.pending_cost += dec.cost
-            st.trades_last_7d += 1
+            st.trades_today += 1
     return out
+
+
+def overnight_keepers(cfg: dict, equity: float, holdings: list[dict]) -> set[str]:
+    """Which positions may stay open past the close-out.
+
+    holdings: [{"symbol", "style", "market_value", "unrealized_pl"}]. Only swing-tagged positions
+    that are in profit or flat qualify, best first, up to overnight.max_positions and
+    overnight.max_pct_of_equity of bot equity.
+    """
+    on = cfg["overnight"]
+    room = equity * on["max_pct_of_equity"] / 100
+    keep: set[str] = set()
+    used = 0.0
+    swing = [h for h in holdings if h.get("style") == "swing" and h["unrealized_pl"] >= 0]
+    for h in sorted(swing, key=lambda h: -h["unrealized_pl"] / max(h["market_value"], 1e-9)):
+        if len(keep) >= on["max_positions"] or used + h["market_value"] > room + 1e-9:
+            continue
+        keep.add(h["symbol"])
+        used += h["market_value"]
+    return keep
+
+
+def trailing_stop(cfg: dict, style: str, cur_stop: float, fill: float, risk_ps: float, high_since_fill: float,
+                  last_price: float, atr5: float | None, atr_daily: float | None, last_close: float) -> float:
+    """New stop: breakeven once the high reaches +breakeven_after_r R, then trail by style.
+
+    Never lower than the current stop, never above 99% of the live price.
+    """
+    ex = cfg["exits"]
+    new = cur_stop
+    if risk_ps > 0 and high_since_fill >= fill + ex["breakeven_after_r"] * risk_ps:
+        new = max(new, fill)
+        mult = ex[style]["trail_atr_multiple"]
+        if style == "intraday" and atr5:
+            new = max(new, last_price - mult * atr5)
+        elif style == "swing" and atr_daily:
+            new = max(new, last_close - mult * atr_daily)
+    new = round(min(new, last_price * 0.99), 2)  # never place a stop at or above the live price
+    return new if new > cur_stop else cur_stop
+
+
+def clock_of(dt: datetime) -> time:
+    return time(dt.hour, dt.minute)

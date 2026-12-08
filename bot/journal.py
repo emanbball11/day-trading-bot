@@ -43,6 +43,7 @@ def open_trades() -> dict[str, dict]:
             trades[sym]["filled"] = True
             trades[sym]["fill_price"] = rec.get("fill_price")
             trades[sym]["fill_date"] = rec.get("fill_date")
+            trades[sym]["fill_time"] = rec.get("fill_time")
         elif rec["event"] == "stop_moved" and sym in trades:
             trades[sym]["current_stop"] = rec.get("new_stop")
     return trades

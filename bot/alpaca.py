@@ -22,7 +22,8 @@ class AlpacaError(RuntimeError):
 
 
 class Alpaca:
-    def __init__(self, mode: str = "paper", feed: str = "sip", session: requests.Session | None = None):
+    def __init__(self, mode: str = "paper", feed: str = "sip", session: requests.Session | None = None,
+                 intraday_feed: str = "sip", intraday_delay_minutes: int = 16, live_feed: str = "iex"):
         if mode not in ("paper", "live", "halt"):
             raise ValueError(mode)
         # halt still talks to the paper endpoint unless explicitly live
@@ -30,6 +31,7 @@ class Alpaca:
         if mode == "live" and self.trade_url != LIVE_URL:
             raise AlpacaError("mode is live but BOT_ALLOW_LIVE=yes is not set; refusing to guess")
         self.feed = feed
+        self.intraday_feed, self.intraday_delay, self.live_feed = intraday_feed, intraday_delay_minutes, live_feed
         self.s = session or requests.Session()
         key, secret = os.environ.get("APCA_API_KEY_ID"), os.environ.get("APCA_API_SECRET_KEY")
         if key and secret:
@@ -72,6 +74,8 @@ class Alpaca:
         return self._t("GET", "/v2/orders", params=params)
 
     def submit_bracket(self, symbol, qty, limit_price, take_profit, stop_price, client_order_id) -> dict:
+        # gtc so the stop and take-profit keep protecting swing positions overnight. The monitor
+        # cancels unfilled entries after entry_order_ttl_minutes.
         body = {
             "symbol": symbol, "qty": str(int(qty)), "side": "buy", "type": "limit",
             "time_in_force": "gtc", "limit_price": f"{limit_price:.2f}",
@@ -100,6 +104,18 @@ class Alpaca:
     def close_position(self, symbol: str):
         return self._t("DELETE", f"/v2/positions/{symbol}")
 
+    def flatten(self, symbol: str, wait_s: float = 8.0):
+        """Cancel every open order on a symbol (bracket legs hold the shares), then sell at market."""
+        for o in self.orders("open", symbols=symbol, nested=False):
+            try:
+                self.cancel_order(o["id"])
+            except AlpacaError:
+                pass
+        deadline = time.time() + wait_s
+        while time.time() < deadline and self.orders("open", symbols=symbol, nested=False):
+            time.sleep(0.5)
+        return self.close_position(symbol)
+
     def portfolio_history(self, period="1A", timeframe="1D") -> dict:
         return self._t("GET", "/v2/account/portfolio/history", params={"period": period, "timeframe": timeframe})
 
@@ -126,12 +142,66 @@ class Alpaca:
                 params["page_token"] = token
         return out
 
+    def bars(self, symbols: list[str], timeframe: str, start: datetime, end: datetime | None = None,
+             feed: str | None = None) -> dict[str, list[dict]]:
+        """Bars of any timeframe, oldest first, split into chunks of 100 symbols."""
+        end = end or datetime.now(timezone.utc)
+        out: dict[str, list[dict]] = {}
+        for i in range(0, len(symbols), 100):
+            params = {"symbols": ",".join(symbols[i:i + 100]), "timeframe": timeframe,
+                      "start": start.isoformat(), "end": end.isoformat(), "adjustment": "raw",
+                      "feed": feed or self.feed, "limit": 10000}
+            while True:
+                data = self._d("/v2/stocks/bars", params=params)
+                for sym, bars in (data.get("bars") or {}).items():
+                    out.setdefault(sym, []).extend(bars)
+                token = data.get("next_page_token")
+                if not token:
+                    break
+                params["page_token"] = token
+        return out
+
+    def intraday_bars(self, symbols: list[str], start: datetime) -> dict[str, list[dict]]:
+        """5-minute bars up to the newest the data plan allows."""
+        end = datetime.now(timezone.utc) - timedelta(minutes=self.intraday_delay)
+        return self.bars(symbols, "5Min", start, end, self.intraday_feed)
+
+    def snapshots(self, symbols: list[str]) -> dict[str, dict]:
+        """Latest trade, quote, today's and yesterday's daily bar (real-time feed)."""
+        out: dict[str, dict] = {}
+        for i in range(0, len(symbols), 200):
+            data = self._d("/v2/stocks/snapshots", params={"symbols": ",".join(symbols[i:i + 200]),
+                                                            "feed": self.live_feed})
+            out.update({k: v for k, v in (data or {}).items() if v})
+        return out
+
     def latest_trade(self, symbol: str) -> float:
-        data = self._d(f"/v2/stocks/{symbol}/trades/latest", params={"feed": "iex"})
+        data = self._d(f"/v2/stocks/{symbol}/trades/latest", params={"feed": self.live_feed})
         return float(data["trade"]["p"])
 
-    def news(self, symbols: list[str], days: int = 14, limit: int = 20) -> list[dict]:
-        start = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-        data = self._d("/v1beta1/news", params={"symbols": ",".join(symbols), "start": start,
-                                                 "limit": limit, "sort": "desc"})
-        return data.get("news", [])
+    def latest_quote(self, symbol: str) -> dict:
+        data = self._d(f"/v2/stocks/{symbol}/quotes/latest", params={"feed": self.live_feed})
+        return data["quote"]
+
+    def news(self, symbols: list[str] | None, days: float = 3, limit: int = 50, start: datetime | None = None) -> list[dict]:
+        """Headlines, newest first. symbols=None means the whole market feed."""
+        start = start or datetime.now(timezone.utc) - timedelta(days=days)
+        params = {"start": start.isoformat(), "limit": min(limit, 50), "sort": "desc"}
+        if symbols:
+            params["symbols"] = ",".join(symbols)
+        out: list[dict] = []
+        while True:
+            data = self._d("/v1beta1/news", params=params)
+            out.extend(data.get("news", []))
+            token = data.get("next_page_token")
+            if not token or len(out) >= limit:
+                return out[:limit]
+            params["page_token"] = token
+
+
+def spread_pct(quote: dict) -> float | None:
+    """Bid-ask spread as % of the midpoint; None when the quote is one-sided."""
+    bid, ask = float(quote.get("bp") or 0), float(quote.get("ap") or 0)
+    if bid <= 0 or ask <= 0 or ask < bid:
+        return None
+    return 100 * (ask - bid) / ((ask + bid) / 2)

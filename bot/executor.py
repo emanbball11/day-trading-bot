@@ -1,43 +1,48 @@
-"""Place approved trades. Runs on the main branch, so only merged proposals exist here."""
+"""Place approved trades. The only code that opens positions.
+
+Autonomous mode acts on the bot's own proposals; approval mode only on proposals merged into
+main. Either way a proposal is only good for entry.proposal_ttl_minutes, and every trade gets a
+fresh risk check against the live account, price and spread right before the order.
+"""
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from . import journal
-from .alpaca import Alpaca
+from .alpaca import Alpaca, spread_pct
 from .proposals import PROPOSALS, REPO_PROPOSALS
 from .risk import Idea, evaluate
 from .state import CLIENT_PREFIX, build, regime
 
 ET = ZoneInfo("America/New_York")
-MAX_AGE_DAYS = 3
 
 
-def pending_proposals(today: date, folder=None) -> list[dict]:
-    done = {(r.get("proposal_date"), r.get("symbol")) for r in journal.read()
+def pending_proposals(now: datetime, folder=None) -> list[dict]:
+    done = {(r.get("proposal_id"), r.get("symbol")) for r in journal.read()
             if r["event"] in ("submitted", "skipped")}
     out = []
     for f in sorted((folder or PROPOSALS).glob("*.json")):
         p = json.loads(f.read_text())
-        pdate = date.fromisoformat(p["date"])
-        if not (0 <= (today - pdate).days <= MAX_AGE_DAYS):
+        if "expires_at" not in p:
+            continue
+        if not (datetime.fromisoformat(p["created_at"]) <= now <= datetime.fromisoformat(p["expires_at"])):
             continue
         for t in p["trades"]:
-            if t["decision"]["approved"] and (p["date"], t["idea"]["symbol"]) not in done:
-                out.append({"proposal_date": p["date"], **t})
+            if t["decision"]["approved"] and (p["id"], t["idea"]["symbol"]) not in done:
+                out.append({"proposal_id": p["id"], "proposal_date": p["date"], **t})
     return out
 
 
-def run(cfg: dict, api: Alpaca, dry_run: bool = False) -> dict:
-    today = datetime.now(ET).date()
-    report = {"date": str(today), "dry_run": dry_run, "placed": [], "skipped": []}
+def run(cfg: dict, api: Alpaca, dry_run: bool = False, now: datetime | None = None) -> dict:
+    now = now or datetime.now(ET)
+    today = now.date()
+    report = {"time": now.isoformat(timespec="seconds"), "dry_run": dry_run, "placed": [], "skipped": []}
     if cfg["mode"] == "halt" or journal.halted():
         report["skipped"].append({"reason": "bot is halted"})
         return report
-    # Autonomous: act on the bot's own proposals. Approval: only on proposals merged into main.
-    todo = pending_proposals(today, REPO_PROPOSALS if cfg["require_approval"] else PROPOSALS)
+    todo = pending_proposals(now, REPO_PROPOSALS if cfg["require_approval"] else PROPOSALS)
     if not todo:
         return report
     reg = regime(cfg, api)
@@ -50,7 +55,7 @@ def run(cfg: dict, api: Alpaca, dry_run: bool = False) -> dict:
         def skip(reason):
             report["skipped"].append({"symbol": sym, "reason": reason})
             if not dry_run:
-                journal.log("skipped", symbol=sym, proposal_date=t["proposal_date"], reason=reason)
+                journal.log("skipped", symbol=sym, proposal_id=t["proposal_id"], reason=reason)
 
         price = api.latest_trade(sym)
         if price > idea.entry * (1 + cfg["entry"]["max_chase_pct"] / 100):
@@ -59,11 +64,12 @@ def run(cfg: dict, api: Alpaca, dry_run: bool = False) -> dict:
         if price <= idea.stop:
             skip(f"price {price} is already at or below the stop {idea.stop}")
             continue
+        idea.spread_pct = spread_pct(api.latest_quote(sym))  # live spread, never the proposal's
         d = evaluate(cfg, st, idea, today)
         if not d.approved:
             skip("risk re-check failed: " + "; ".join(d.reasons))
             continue
-        base = f"{CLIENT_PREFIX}{t['proposal_date']}-{sym}"
+        base = f"{CLIENT_PREFIX}{t['proposal_id']}-{sym}"
         placed = []
         for n, leg in zip("ab", d.legs):
             if dry_run:
@@ -72,9 +78,10 @@ def run(cfg: dict, api: Alpaca, dry_run: bool = False) -> dict:
             o = api.submit_bracket(sym, leg.qty, d.entry, leg.take_profit, d.stop, f"{base}-{n}")
             placed.append({"leg": n, "qty": leg.qty, "tp": leg.take_profit, "id": o["id"],
                            "client_order_id": o["client_order_id"]})
-        rec = {"symbol": sym, "proposal_date": t["proposal_date"], "entry": d.entry, "stop": d.stop,
+        rec = {"symbol": sym, "proposal_id": t["proposal_id"], "style": d.style, "entry": d.entry, "stop": d.stop,
                "qty": d.qty, "risk_per_share": d.risk_per_share, "risk_dollars": d.risk_dollars,
-               "legs": placed, "sector": idea.sector, "thesis": idea.thesis, "notes": d.notes}
+               "legs": placed, "sector": idea.sector, "thesis": idea.thesis, "catalyst": idea.catalyst,
+               "spread_pct": idea.spread_pct, "notes": d.notes}
         report["placed"].append(rec)
         if not dry_run:
             journal.log("submitted", **rec)

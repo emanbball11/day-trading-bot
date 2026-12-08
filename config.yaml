@@ -1,59 +1,80 @@
-# Swing trading bot configuration.
+# Day trading bot configuration (a copy of the swing bot with faster, riskier settings).
 # Code enforces every value here. Claude may SUGGEST changes in its monthly
 # review, but only Ethan edits this file.
 #
-# Tuned for a small account (~$500). Revisit when the account passes $2,000:
-# raise max_open_positions to 4-6, lower max_position_pct to 15-20, and
-# lower risk_per_trade_pct to 1.0.
+# Tuned for a small account (~$500). Upgrade path when the account passes $2,000:
+# max_open_positions 6, max_position_pct 25, risk_per_trade_pct 1.5. Margin stays off.
 
 mode: paper              # paper | live | halt   (halt = no new orders, exits still managed)
 # false = autonomous: the bot places trades itself within these limits (paper only;
 #         the code refuses autonomous mode when mode is live).
-# true  = every trade waits for Ethan to merge a "Trade proposals" pull request.
+# true  = every trade waits for Ethan to merge a "Trade proposals" pull request
+#         (too slow for 10-minute ideas; kept only for parity with the swing bot).
 require_approval: false
 
 account:
   starting_capital: 500        # the bot manages $500 plus whatever it makes or loses, and ignores
                                # the rest of the brokerage balance. Remove the line to use the whole account.
-  risk_per_trade_pct: 1.5      # max loss if the stop is hit, as % of equity
-  max_position_pct: 30         # max cost of one position, as % of equity
-  max_open_positions: 3
-  max_sector_pct: 35           # with 3 positions this means one per sector
+  risk_per_trade_pct: 3.0      # max loss if the stop is hit, as % of equity (= the hard ceiling)
+  max_position_pct: 40         # max cost of one position, as % of equity
+  max_open_positions: 4
+  max_sector_pct: 50
   min_cash_pct: 10             # never spend below this cash floor
-  max_new_trades_per_week: 2
+  max_new_trades_per_day: 6
   whole_shares_only: true      # bracket orders need whole shares
 
 exits:
-  stop_atr_multiple: 2.0       # stop = entry - 2 x ATR(14) ...
-  max_stop_pct: 10             # ... but never more than 10% below entry
-  min_stop_pct: 3              # ... and never tighter than 3%
-  first_target_r: 2.0          # first take-profit at 2x the risk
-  runner_target_r: 4.0         # take-profit on the second half (trailing stop usually exits first)
-  breakeven_after_r: 2.0       # once price reaches +2R, stop moves to entry
-  trail_atr_multiple: 3.0      # then the stop trails 3 x ATR below the close
-  review_after_days: 20        # flag for review after 20 trading days
-  max_hold_days: 60            # exit after 60 trading days regardless
+  intraday:                    # closed by 3:45 PM the same day
+    stop_atr_multiple: 2.0     # suggested stop = price - 2 x 5-minute ATR ...
+    min_stop_pct: 1            # ... never tighter than 1%
+    max_stop_pct: 3            # ... never wider than 3%
+    trail_atr_multiple: 2.0    # trailing stop = last price - 2 x 5-minute ATR
+  swing:                       # may be held overnight, 48 hours at most
+    stop_atr_multiple: 1.0     # suggested stop = price - 1 x daily ATR, 3% to 6%
+    min_stop_pct: 3
+    max_stop_pct: 6
+    trail_atr_multiple: 1.5    # trailing stop = close - 1.5 x daily ATR
+    max_hold_hours: 48         # sell at market 48 hours after the fill
+  first_target_r: 2.0          # leg A take-profit at +2R
+  runner_target_r: 3.0         # leg B take-profit at +3R
+  breakeven_after_r: 1.0       # once the high reaches +1R, stop moves to entry and starts trailing
+  review_after_hours: 24       # flag for review after 24 hours
+  closeout_time: "15:45"       # intraday positions sold; swing kept only under the overnight rules
+
+overnight:
+  max_positions: 2             # swing-tagged, in profit or flat at 3:45 PM
+  max_pct_of_equity: 50
 
 circuit_breakers:
-  drawdown_halve_size_pct: 8   # equity 8% below its peak: half-size positions
-  drawdown_kill_switch_pct: 15 # equity 15% below its peak: no new trades until Ethan resets
-  weekly_loss_pause_pct: 4     # equity down 4% over 5 trading days: no new entries
+  drawdown_halve_size_pct: 10  # equity 10% below its peak: half-size positions
+  drawdown_kill_switch_pct: 20 # equity 20% below its peak: halt file, no new trades until Ethan resets
+  daily_loss_stop_pct: 5       # down 5% from today's opening equity: no new entries, intraday positions closed
+  five_day_loss_pause_pct: 8   # equity down 8% over 5 trading days: no new entries
   regime_symbol: SPY
   regime_sma_days: 200
-  bear_max_positions: 1        # when SPY is below its 200-day average
+  bear_max_positions: 2        # when SPY is below its 200-day average
   bear_size_multiplier: 0.5
+  weak_day_spy_drop_pct: 1.0   # SPY down 1%+ on the day AND below VWAP: no new intraday entries
 
 entry:
-  min_price: 10
+  min_price: 5
   min_avg_dollar_volume: 20000000   # 20-day average, USD
-  require_above_sma50: true
-  require_above_sma200: true
+  min_relative_volume: 1.5          # today's volume pace vs normal
+  require_above_vwap: true
+  require_above_sma20: true
   min_reward_risk: 2.0
-  earnings_blackout_days: 10        # trading days; unknown earnings date = rejected
-  min_conviction: 7                 # skeptic's score out of 10
-  max_chase_pct: 1.5                # executor skips if price opened this far above the limit
-  max_candidates: 30                # names the code screen passes to Claude
-  max_etf_candidates: 8             # of those, seats reserved for ETFs
+  min_conviction: 6                 # skeptic's score out of 10
+  max_chase_pct: 0.5                # executor skips if price is this far above the limit
+  max_spread_pct: 0.2               # bid-ask spread as % of price
+  proposal_ttl_minutes: 10          # a proposal is only good this long
+  entry_order_ttl_minutes: 10       # unfilled entries are cancelled after this
+  window_start: "09:40"             # no new entries outside this window (US Eastern)
+  window_end: "15:20"               # all unfilled entries are cancelled at this time
+  opening_range_minutes: 15
+  max_candidates: 20                # names the code screen passes to Claude
+  max_etf_candidates: 4             # of those, seats reserved for ETFs
+  max_catalyst_adds: 3              # names the catalyst analyst may add from fresh news
+  catalyst_max_run_pct: 5           # big-money/news trade: skip if price already ran this far since the headline
 
 allowed:
   margin: false
@@ -62,12 +83,15 @@ allowed:
   leveraged_etfs: false
 
 data:
-  universe_files:                   # what the scout may look at
-    - data/universe.csv             # S&P 500 stocks
-    - data/etfs.csv                 # stable ETFs: broad index, sector, bonds, gold, commodities
-  review_cooldown_days: 5           # don't re-run the agents on a symbol reviewed this recently
-  history_days: 400                 # calendar days of daily bars (~275 trading days)
-  feed: sip                         # free plan allows SIP for bars older than 15 minutes
+  universe_files:
+    - data/universe.csv             # S&P 500 + Nasdaq-100 stocks
+    - data/etfs.csv                 # broad, sector, international and gold ETFs (no bond or commodity funds)
+  history_days: 100                 # calendar days of daily bars (~60 trading days)
+  min_history_bars: 60
+  feed: sip                         # daily history (free plan: SIP is fine for bars older than 15 minutes)
+  intraday_feed: sip                # 5-minute bars
+  intraday_delay_minutes: 16        # free plan: recent SIP data is delayed; set 0 with a paid real-time plan
+  live_feed: iex                    # real-time last trade and quote (free plan: IEX only)
 
 alerts:
   email_to: ""                      # set by Ethan; scheduled tasks email alerts here

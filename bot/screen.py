@@ -1,57 +1,134 @@
-"""The code half of the scout: filter the universe down to liquid uptrending names."""
+"""The code half of the scout: filter the universe down to liquid names moving up today.
+
+Stage 1 uses cached daily history plus one live snapshot per symbol (cheap). Stage 2 pulls
+5-minute bars only for the survivors, then checks VWAP and relative volume and ranks.
+"""
 from __future__ import annotations
 
-from .alpaca import Alpaca
-from .indicators import summarize
+import json
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from . import catalysts
+from .alpaca import Alpaca, spread_pct
+from .indicators import daily_summary, intraday_summary
+from .paths import DATA
 from .state import universe
 
+ET = ZoneInfo("America/New_York")
 
-def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed: set[str] = frozenset()) -> dict:
-    en, ex, acct = cfg["entry"], cfg["exits"], cfg["account"]
+
+def daily_history(cfg: dict, api: Alpaca, symbols: list[str], today: str) -> dict[str, list[dict]]:
+    """Completed daily bars, fetched once per day and cached in the state folder."""
+    path = DATA / "cache" / f"daily-{today}.json"
+    cached = json.loads(path.read_text()) if path.exists() else {}
+    missing = [s for s in symbols if s not in cached]
+    if missing:
+        bars = api.daily_bars(missing, days=cfg["data"]["history_days"])
+        for s in missing:
+            cached[s] = [b for b in bars.get(s, []) if b["t"][:10] < today]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for old in path.parent.glob("daily-*.json"):
+            if old != path:
+                old.unlink()
+        path.write_text(json.dumps(cached))
+    return {s: cached.get(s, []) for s in symbols}
+
+
+def suggested_stops(cfg: dict, price: float, atr5: float | None, atr_daily: float) -> dict:
+    out = {}
+    for style, a in (("intraday", atr5), ("swing", atr_daily)):
+        e = cfg["exits"][style]
+        dist = (a or 0) * e["stop_atr_multiple"]
+        dist = min(max(dist, price * e["min_stop_pct"] / 100), price * e["max_stop_pct"] / 100)
+        out[style] = {"stop": round(price - dist, 2),
+                      "first_target": round(price + cfg["exits"]["first_target_r"] * dist, 2)}
+    return out
+
+
+def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed: set[str] = frozenset(),
+        now: datetime | None = None) -> dict:
+    en, acct = cfg["entry"], cfg["account"]
+    now = now or datetime.now(ET)
+    today = now.date().isoformat()
     uni = universe(cfg)
-    bars = api.daily_bars(sorted(uni), days=cfg["data"]["history_days"])
+    extra = catalysts.watchlist(today, en.get("max_catalyst_adds", 3))  # names the catalyst analyst added from fresh news
+    for sym, info in extra.items():
+        uni.setdefault(sym, {"symbol": sym, "name": info.get("name", sym), "sector": "Unknown",
+                             "asset_type": "stock"})
+    symbols = sorted(uni)
     max_affordable = equity * acct["max_position_pct"] / 100
-    passed, counts = [], {"universe": len(uni), "no_data": 0, "price": 0, "liquidity": 0, "trend": 0,
-                          "too_expensive": 0, "held": 0, "reviewed_recently": 0}
-    for sym, info in uni.items():
-        s = summarize(bars.get(sym, []))
-        if not s:
+    counts = {"universe": len(uni), "no_data": 0, "held": 0, "reviewed_today": 0, "price": 0,
+              "too_expensive": 0, "liquidity": 0, "not_up_today": 0, "trend": 0, "relative_volume": 0,
+              "below_vwap": 0}
+
+    hist = daily_history(cfg, api, symbols, today)
+    snaps = api.snapshots(symbols)
+    stage1 = {}
+    for sym in symbols:
+        d = daily_summary(hist.get(sym, []), cfg["data"].get("min_history_bars", 60))
+        snap = snaps.get(sym) or {}
+        price = float((snap.get("latestTrade") or {}).get("p") or 0)
+        if not d or not price:
             counts["no_data"] += 1
             continue
         if sym in held:
             counts["held"] += 1
             continue
         if sym in recently_reviewed:
-            counts["reviewed_recently"] += 1
+            counts["reviewed_today"] += 1
             continue
-        if s["close"] < en["min_price"]:
+        if price < en["min_price"]:
             counts["price"] += 1
             continue
-        if s["close"] > max_affordable:
+        if price > max_affordable:
             counts["too_expensive"] += 1
             continue
-        if s["avg_dollar_volume_20d"] < en["min_avg_dollar_volume"]:
+        if d["avg_dollar_volume_20d"] < en["min_avg_dollar_volume"]:
             counts["liquidity"] += 1
             continue
-        if (en.get("require_above_sma50", True) and s["close"] < s["sma50"]) or \
-                (en.get("require_above_sma200", True) and s["close"] < s["sma200"]):
+        if price <= d["prior_close"]:
+            counts["not_up_today"] += 1
+            continue
+        if en.get("require_above_sma20", True) and price < d["sma20"]:
             counts["trend"] += 1
             continue
-        stop_dist = min(max(ex["stop_atr_multiple"] * s["atr14"], s["close"] * ex["min_stop_pct"] / 100),
-                        s["close"] * ex["max_stop_pct"] / 100)
-        s.update(symbol=sym, name=info["name"], sector=info["sector"], asset_type=info.get("asset_type", "stock"),
-                 suggested_stop=round(s["close"] - stop_dist, 2),
-                 suggested_first_target=round(s["close"] + ex["first_target_r"] * stop_dist, 2))
-        # Rank: strong 3-month trend, not overextended above the 20-day average, near highs.
-        ext = 100 * (s["close"] / s["sma20"] - 1)
-        s["screen_score"] = round(s["return_3m_pct"] - 2 * max(ext - 5, 0) + 0.5 * s["pct_from_52w_high"], 2)
-        passed.append(s)
+        stage1[sym] = (d, price, snap)
+
+    # Prior session + today: enough 5-minute bars to warm up RSI and ATR without pulling days of data.
+    prior = max((d["prior_date"] for d, _, _ in stage1.values()), default=today)
+    start = datetime.fromisoformat(prior).replace(hour=9, minute=30, tzinfo=ET)
+    bars5 = api.intraday_bars(sorted(stage1), start.astimezone(timezone.utc)) if stage1 else {}
+    scores = catalysts.scores(today)
+    passed = []
+    for sym, (d, price, snap) in stage1.items():
+        i = intraday_summary(bars5.get(sym, []), today, price, d, en.get("opening_range_minutes", 15))
+        if not i:
+            counts["no_data"] += 1
+            continue
+        if (i["relative_volume"] or 0) < en["min_relative_volume"]:
+            counts["relative_volume"] += 1
+            continue
+        if en.get("require_above_vwap", True) and (i["vwap"] is None or price <= i["vwap"]):
+            counts["below_vwap"] += 1
+            continue
+        info = uni[sym]
+        c = {"symbol": sym, "name": info.get("name", sym), "sector": info.get("sector", "Unknown"),
+             "asset_type": info.get("asset_type", "stock"), **i, **d,
+             "spread_pct": round(spread_pct(snap.get("latestQuote") or {}) or -1, 3),
+             "suggested": suggested_stops(cfg, price, i["atr5"], d["atr14_daily"]),
+             "catalyst": scores.get(sym)}
+        if c["spread_pct"] < 0:
+            c["spread_pct"] = None
+        cat = (scores.get(sym) or {}).get("score", 0)
+        c["screen_score"] = round(i["gain_today_pct"] + 3 * i["relative_volume"]
+                                  - 2 * max((i["pct_above_vwap"] or 0) - 4, 0) + cat, 2)
+        passed.append(c)
     passed.sort(key=lambda x: -x["screen_score"])
     counts["passed"] = len(passed)
-    # ETFs trend more slowly than single stocks, so they get reserved seats instead of
-    # competing on raw momentum.
-    n_etf = en.get("max_etf_candidates", 8)
+    n_etf = en.get("max_etf_candidates", 4)
     etfs = [c for c in passed if c["asset_type"] == "etf"][:n_etf]
     stocks = [c for c in passed if c["asset_type"] != "etf"][: en["max_candidates"] - len(etfs)]
     picks = sorted(stocks + etfs, key=lambda x: -x["screen_score"])
-    return {"counts": counts, "max_affordable_price": round(max_affordable, 2), "candidates": picks}
+    return {"counts": counts, "max_affordable_price": round(max_affordable, 2), "time": now.strftime("%H:%M"),
+            "candidates": picks}
