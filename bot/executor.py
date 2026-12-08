@@ -11,7 +11,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from . import journal
-from .alpaca import Alpaca, spread_pct
+from .alpaca import Alpaca
 from .proposals import PROPOSALS, REPO_PROPOSALS
 from .risk import Idea, evaluate
 from .state import CLIENT_PREFIX, build, regime
@@ -64,7 +64,7 @@ def run(cfg: dict, api: Alpaca, dry_run: bool = False, now: datetime | None = No
         if price <= idea.stop:
             skip(f"price {price} is already at or below the stop {idea.stop}")
             continue
-        idea.spread_pct = spread_pct(api.latest_quote(sym))  # live spread, never the proposal's
+        idea.spread_pct = api.typical_spread_pct(sym)  # measured now by code, never taken from the proposal
         d = evaluate(cfg, st, idea, today)
         if not d.approved:
             skip("risk re-check failed: " + "; ".join(d.reasons))

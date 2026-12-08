@@ -40,11 +40,10 @@ def load_ideas(path: str | Path, sectors: dict[str, dict]) -> tuple[str, list[Id
 def enrich(api, ideas: list[Idea], extra: dict) -> None:
     """Fill in the numbers code measures itself (never taken from an agent): live spread, and the
     move since a catalyst headline."""
-    from .alpaca import spread_pct
     from .catalysts import run_since
     for i in ideas:
         try:
-            i.spread_pct = spread_pct(api.latest_quote(i.symbol))
+            i.spread_pct = api.typical_spread_pct(i.symbol)
         except Exception:  # noqa: BLE001  unknown spread is rejected by the risk check
             i.spread_pct = None
         nt = extra.get(i.symbol, {}).get("catalyst_news_time")

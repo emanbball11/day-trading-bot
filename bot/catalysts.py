@@ -49,6 +49,8 @@ def tag(text: str) -> tuple[list[str], list[str]]:
     negs = [k for k, pats in NEGATIVE_PATTERNS.items() if any(re.search(p, t) for p in pats)]
     if "insider_sell" in negs and "insider_buy" in buys:
         negs.remove("insider_sell")
+    if "insider_buy" in buys and re.search(r"\b(restricted stock|rsus?|grant\w*|award\w*|option exercise|no cost)\b", t):
+        buys.remove("insider_buy")  # compensation, not an open-market buy
     return buys, negs
 
 

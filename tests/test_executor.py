@@ -13,8 +13,9 @@ class FakeAPI:
     def latest_trade(self, sym):
         return self.price
 
-    def latest_quote(self, sym):
-        return self.quote
+    def typical_spread_pct(self, sym):
+        from bot.alpaca import spread_pct
+        return spread_pct(self.quote)
 
     def submit_bracket(self, symbol, qty, limit_price, take_profit, stop_price, client_order_id):
         self.submitted.append((symbol, qty, limit_price, take_profit, stop_price, client_order_id))

@@ -70,6 +70,8 @@ def test_catalyst_tags():
     assert "insider_buy" in b and code_score(b, n) == 2
     b, n = tag("FMR LLC Discloses 10.8% Stake in Zevra Therapeutics (13G)")
     assert {"13g", "stake"} <= set(b) and code_score(b, n) == 3
+    b, n = tag("Director Reports Stock Acquisition and Restricted Stock Details")
+    assert "insider_buy" not in b
     b, n = tag("New Street Research Upgrades KLA Corporation to Buy")
     assert b == []
     b, n = tag("Acme announces $500 million public offering")

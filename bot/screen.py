@@ -115,11 +115,11 @@ def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed
         info = uni[sym]
         c = {"symbol": sym, "name": info.get("name", sym), "sector": info.get("sector", "Unknown"),
              "asset_type": info.get("asset_type", "stock"), **i, **d,
-             "spread_pct": round(spread_pct(snap.get("latestQuote") or {}) or -1, 3),
+             "iex_spread_pct": round(spread_pct(snap.get("latestQuote") or {}) or -1, 3),
              "suggested": suggested_stops(cfg, price, i["atr5"], d["atr14_daily"]),
              "catalyst": scores.get(sym)}
-        if c["spread_pct"] < 0:
-            c["spread_pct"] = None
+        if c["iex_spread_pct"] < 0:
+            c["iex_spread_pct"] = None
         cat = (scores.get(sym) or {}).get("score", 0)
         c["screen_score"] = round(i["gain_today_pct"] + 3 * i["relative_volume"]
                                   - 2 * max((i["pct_above_vwap"] or 0) - 4, 0) + cat, 2)
@@ -130,5 +130,10 @@ def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed
     etfs = [c for c in passed if c["asset_type"] == "etf"][:n_etf]
     stocks = [c for c in passed if c["asset_type"] != "etf"][: en["max_candidates"] - len(etfs)]
     picks = sorted(stocks + etfs, key=lambda x: -x["screen_score"])
+    for c in picks:  # the spread the risk manager will check (all exchanges, recent minutes)
+        try:
+            c["spread_pct"] = api.typical_spread_pct(c["symbol"])
+        except Exception:  # noqa: BLE001
+            c["spread_pct"] = None
     return {"counts": counts, "max_affordable_price": round(max_affordable, 2), "time": now.strftime("%H:%M"),
             "candidates": picks}

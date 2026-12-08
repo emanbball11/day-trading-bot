@@ -183,6 +183,22 @@ class Alpaca:
         data = self._d(f"/v2/stocks/{symbol}/quotes/latest", params={"feed": self.live_feed})
         return data["quote"]
 
+    def typical_spread_pct(self, symbol: str, n: int = 100) -> float | None:
+        """Median bid-ask spread (% of mid) over the latest n all-exchange (SIP) quotes the plan allows.
+
+        The free plan's real-time quote is IEX's own book, which is often far wider than the market's
+        best bid and offer, so it is a poor spread check. Recent SIP quotes (delayed ~15 minutes on the
+        free plan) show how tight the stock normally trades.
+        """
+        end = datetime.now(timezone.utc) - timedelta(minutes=self.intraday_delay)
+        data = self._d(f"/v2/stocks/{symbol}/quotes", params={"feed": self.intraday_feed, "end": end.isoformat(),
+                                                              "start": (end - timedelta(hours=1)).isoformat(),
+                                                              "limit": n, "sort": "desc"})
+        spreads = sorted(x for x in (spread_pct(q) for q in data.get("quotes") or []) if x is not None)
+        if not spreads:
+            return None
+        return round(spreads[len(spreads) // 2], 3)
+
     def news(self, symbols: list[str] | None, days: float = 3, limit: int = 50, start: datetime | None = None) -> list[dict]:
         """Headlines, newest first. symbols=None means the whole market feed."""
         start = start or datetime.now(timezone.utc) - timedelta(days=days)
