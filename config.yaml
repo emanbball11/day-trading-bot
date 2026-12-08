@@ -1,0 +1,73 @@
+# Swing trading bot configuration.
+# Code enforces every value here. Claude may SUGGEST changes in its monthly
+# review, but only Ethan edits this file.
+#
+# Tuned for a small account (~$500). Revisit when the account passes $2,000:
+# raise max_open_positions to 4-6, lower max_position_pct to 15-20, and
+# lower risk_per_trade_pct to 1.0.
+
+mode: paper              # paper | live | halt   (halt = no new orders, exits still managed)
+# false = autonomous: the bot places trades itself within these limits (paper only;
+#         the code refuses autonomous mode when mode is live).
+# true  = every trade waits for Ethan to merge a "Trade proposals" pull request.
+require_approval: false
+
+account:
+  starting_capital: 500        # the bot manages $500 plus whatever it makes or loses, and ignores
+                               # the rest of the brokerage balance. Remove the line to use the whole account.
+  risk_per_trade_pct: 1.5      # max loss if the stop is hit, as % of equity
+  max_position_pct: 30         # max cost of one position, as % of equity
+  max_open_positions: 3
+  max_sector_pct: 35           # with 3 positions this means one per sector
+  min_cash_pct: 10             # never spend below this cash floor
+  max_new_trades_per_week: 2
+  whole_shares_only: true      # bracket orders need whole shares
+
+exits:
+  stop_atr_multiple: 2.0       # stop = entry - 2 x ATR(14) ...
+  max_stop_pct: 10             # ... but never more than 10% below entry
+  min_stop_pct: 3              # ... and never tighter than 3%
+  first_target_r: 2.0          # first take-profit at 2x the risk
+  runner_target_r: 4.0         # take-profit on the second half (trailing stop usually exits first)
+  breakeven_after_r: 2.0       # once price reaches +2R, stop moves to entry
+  trail_atr_multiple: 3.0      # then the stop trails 3 x ATR below the close
+  review_after_days: 20        # flag for review after 20 trading days
+  max_hold_days: 60            # exit after 60 trading days regardless
+
+circuit_breakers:
+  drawdown_halve_size_pct: 8   # equity 8% below its peak: half-size positions
+  drawdown_kill_switch_pct: 15 # equity 15% below its peak: no new trades until Ethan resets
+  weekly_loss_pause_pct: 4     # equity down 4% over 5 trading days: no new entries
+  regime_symbol: SPY
+  regime_sma_days: 200
+  bear_max_positions: 1        # when SPY is below its 200-day average
+  bear_size_multiplier: 0.5
+
+entry:
+  min_price: 10
+  min_avg_dollar_volume: 20000000   # 20-day average, USD
+  require_above_sma50: true
+  require_above_sma200: true
+  min_reward_risk: 2.0
+  earnings_blackout_days: 10        # trading days; unknown earnings date = rejected
+  min_conviction: 7                 # skeptic's score out of 10
+  max_chase_pct: 1.5                # executor skips if price opened this far above the limit
+  max_candidates: 30                # names the code screen passes to Claude
+  max_etf_candidates: 8             # of those, seats reserved for ETFs
+
+allowed:
+  margin: false
+  shorting: false
+  options: false
+  leveraged_etfs: false
+
+data:
+  universe_files:                   # what the scout may look at
+    - data/universe.csv             # S&P 500 stocks
+    - data/etfs.csv                 # stable ETFs: broad index, sector, bonds, gold, commodities
+  review_cooldown_days: 5           # don't re-run the agents on a symbol reviewed this recently
+  history_days: 400                 # calendar days of daily bars (~275 trading days)
+  feed: sip                         # free plan allows SIP for bars older than 15 minutes
+
+alerts:
+  email_to: ""                      # set by Ethan; scheduled tasks email alerts here

@@ -1,0 +1,50 @@
+symbol,name,sector,asset_type
+SPY,SPDR S&P 500,Broad US Equity,etf
+IVV,iShares Core S&P 500,Broad US Equity,etf
+VOO,Vanguard S&P 500,Broad US Equity,etf
+VTI,Vanguard Total Stock Market,Broad US Equity,etf
+ITOT,iShares Core S&P Total US Stock,Broad US Equity,etf
+SCHB,Schwab US Broad Market,Broad US Equity,etf
+SCHX,Schwab US Large-Cap,Broad US Equity,etf
+RSP,Invesco S&P 500 Equal Weight,Broad US Equity,etf
+QQQ,Invesco QQQ (Nasdaq-100),Broad US Equity,etf
+QQQM,Invesco Nasdaq-100 (lower price),Broad US Equity,etf
+DIA,SPDR Dow Jones Industrial Average,Broad US Equity,etf
+IWM,iShares Russell 2000,Broad US Equity,etf
+SCHD,Schwab US Dividend Equity,Broad US Equity,etf
+VIG,Vanguard Dividend Appreciation,Broad US Equity,etf
+DGRO,iShares Core Dividend Growth,Broad US Equity,etf
+QUAL,iShares MSCI USA Quality Factor,Broad US Equity,etf
+USMV,iShares MSCI USA Min Vol,Broad US Equity,etf
+XLK,Technology Select Sector SPDR,Information Technology,etf
+XLF,Financial Select Sector SPDR,Financials,etf
+XLV,Health Care Select Sector SPDR,Health Care,etf
+XLE,Energy Select Sector SPDR,Energy,etf
+XLI,Industrial Select Sector SPDR,Industrials,etf
+XLY,Consumer Discretionary Select Sector SPDR,Consumer Discretionary,etf
+XLP,Consumer Staples Select Sector SPDR,Consumer Staples,etf
+XLU,Utilities Select Sector SPDR,Utilities,etf
+XLB,Materials Select Sector SPDR,Materials,etf
+XLRE,Real Estate Select Sector SPDR,Real Estate,etf
+XLC,Communication Services Select Sector SPDR,Communication Services,etf
+VNQ,Vanguard Real Estate,Real Estate,etf
+EFA,iShares MSCI EAFE,International Equity,etf
+VEA,Vanguard FTSE Developed Markets,International Equity,etf
+IEFA,iShares Core MSCI EAFE,International Equity,etf
+EEM,iShares MSCI Emerging Markets,International Equity,etf
+VWO,Vanguard FTSE Emerging Markets,International Equity,etf
+IEMG,iShares Core MSCI Emerging Markets,International Equity,etf
+TLT,iShares 20+ Year Treasury Bond,Bonds,etf
+IEF,iShares 7-10 Year Treasury Bond,Bonds,etf
+AGG,iShares Core US Aggregate Bond,Bonds,etf
+BND,Vanguard Total Bond Market,Bonds,etf
+LQD,iShares Investment Grade Corporate Bond,Bonds,etf
+HYG,iShares High Yield Corporate Bond,Bonds,etf
+TIP,iShares TIPS Bond,Bonds,etf
+VCIT,Vanguard Intermediate-Term Corporate Bond,Bonds,etf
+GLD,SPDR Gold Shares,Gold and Precious Metals,etf
+IAU,iShares Gold Trust,Gold and Precious Metals,etf
+GLDM,SPDR Gold MiniShares,Gold and Precious Metals,etf
+SLV,iShares Silver Trust,Gold and Precious Metals,etf
+DBC,Invesco DB Commodity Index,Commodities,etf
+PDBC,Invesco Optimum Yield Diversified Commodity,Commodities,etf
