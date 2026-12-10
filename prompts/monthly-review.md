@@ -1,6 +1,8 @@
 # Monthly review (first Saturday of the month, 11 AM Eastern)
 
-Schedule: `CRON_TZ=America/New_York 47 10 1-7 * 6`
+Schedule: `CRON_TZ=America/New_York 47 10 * * 6` (every Saturday; cron can't say "first Saturday")
+
+If today's day of the month is after the 7th, stop: this is not the first Saturday.
 
 Follow CLAUDE.md strictly. State lives in `/mnt/project-files/day-trading-bot/live-state/` (journal, reports, status).
 
