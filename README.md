@@ -27,8 +27,8 @@ orders, so selling never waits for a scan.
 
 **What it scans:** S&P 500 and Nasdaq-100 stocks (`data/universe.csv`), broad, sector, international and
 gold ETFs (`data/etfs.csv`; bond and commodity funds dropped as too slow), plus up to 3 catalyst names a
-day that pass the same filters. No leveraged or inverse funds, nothing under $5, under $20M a day of
-trading, or above 40% of bot equity per share. Hard filters: up on the day, above the 20-day average and
+day that pass the same filters. No leveraged or inverse funds, nothing under $5 or under $20M a day of
+trading. Stocks above 40% of bot equity per share are fractional-only (intraday). Hard filters: up on the day, above the 20-day average and
 today's VWAP, volume pace 1.5x normal or more. Rank: today's % gain + 3 x relative volume
 - 2 x max(% above VWAP - 4, 0) + catalyst score; top 20 with 4 ETF seats.
 
