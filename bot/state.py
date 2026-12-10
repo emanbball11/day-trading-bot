@@ -153,3 +153,21 @@ def daily_stop(day: str) -> str | None:
 def set_daily_stop(day: str, reason: str) -> None:
     DAILY_STOP.parent.mkdir(parents=True, exist_ok=True)
     DAILY_STOP.write_text(json.dumps({"date": day, "reason": reason}, indent=2) + "\n")
+
+
+def fractionable(api: Alpaca) -> set[str]:
+    """Symbols Alpaca allows fractional orders on, fetched once a day."""
+    today = datetime.now(ET).date().isoformat()
+    path = DATA / "cache" / f"fractionable-{today}.json"
+    if path.exists():
+        return set(json.loads(path.read_text()))
+    syms = api.fractionable()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for old in path.parent.glob("fractionable-*.json"):
+        old.unlink()
+    path.write_text(json.dumps(sorted(syms)))
+    return syms
+
+
+def fractional_enabled(cfg: dict) -> bool:
+    return bool((cfg["account"].get("fractional") or {}).get("enabled"))

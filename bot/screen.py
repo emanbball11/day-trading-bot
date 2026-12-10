@@ -13,7 +13,7 @@ from . import catalysts
 from .alpaca import Alpaca, spread_pct
 from .indicators import daily_summary, intraday_summary
 from .paths import DATA
-from .state import universe
+from .state import fractional_enabled, fractionable, universe
 
 ET = ZoneInfo("America/New_York")
 
@@ -62,6 +62,7 @@ def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed
               "too_expensive": 0, "liquidity": 0, "not_up_today": 0, "trend": 0, "relative_volume": 0,
               "below_vwap": 0}
 
+    frac = fractionable(api) if fractional_enabled(cfg) else set()
     hist = daily_history(cfg, api, symbols, today)
     snaps = api.snapshots(symbols)
     stage1 = {}
@@ -81,7 +82,7 @@ def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed
         if price < en["min_price"]:
             counts["price"] += 1
             continue
-        if price > max_affordable:
+        if price > max_affordable and sym not in frac:  # fractional names stay in, intraday only
             counts["too_expensive"] += 1
             continue
         if d["avg_dollar_volume_20d"] < en["min_avg_dollar_volume"]:
@@ -117,7 +118,8 @@ def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed
              "asset_type": info.get("asset_type", "stock"), **i, **d,
              "iex_spread_pct": round(spread_pct(snap.get("latestQuote") or {}) or -1, 3),
              "suggested": suggested_stops(cfg, price, i["atr5"], d["atr14_daily"]),
-             "catalyst": scores.get(sym)}
+             "catalyst": scores.get(sym),
+             "fractional_only": price > max_affordable}
         if c["iex_spread_pct"] < 0:
             c["iex_spread_pct"] = None
         cat = (scores.get(sym) or {}).get("score", 0)

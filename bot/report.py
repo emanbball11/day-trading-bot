@@ -60,7 +60,7 @@ def build(cfg: dict, api: Alpaca) -> str:
         nonlocal L
         L += [f"## {title}", ""] + (rows or ["None today."]) + [""]
 
-    bought = [f"- **{e['symbol']}** ({e.get('style', 'intraday')}): {e['qty']} shares, limit ${e['entry']}, stop ${e['stop']}, "
+    bought = [f"- **{e['symbol']}** ({e.get('style', 'intraday')}): {e['qty']:g}{' fractional' if e.get('fractional') else ''} shares, limit ${e['entry']}, stop ${e['stop']}, "
               f"max loss ${e['risk_dollars']}. {e.get('thesis', '')}" for e in events if e["event"] == "submitted"]
     filled = [f"- **{e['symbol']}** filled at ${e['fill_price']}" for e in events if e["event"] == "filled"]
     section("Bought", bought + filled)
@@ -76,6 +76,8 @@ def build(cfg: dict, api: Alpaca) -> str:
             closed.append(f"- **{e['symbol']}**: sold at the 48-hour time limit")
         elif e["event"] == "intraday_closeout":
             closed.append(f"- **{e['symbol']}**: sold at the 3:45 PM close-out ({e.get('reason', '')})")
+        elif e["event"] == "target_exit":
+            closed.append(f"- **{e['symbol']}**: sold at its target ${e['target']} (fractional position)")
         elif e["event"] == "daily_stop_exit":
             closed.append(f"- **{e['symbol']}**: sold by the daily loss stop")
         elif e["event"] == "manual_exit":

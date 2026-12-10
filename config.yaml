@@ -22,6 +22,9 @@ account:
   min_cash_pct: 10             # never spend below this cash floor
   max_new_trades_per_day: 6
   whole_shares_only: true      # bracket orders need whole shares
+  fractional:                  # only for stocks where one share costs more than the position cap allows
+    enabled: true              # intraday only; plain limit buy + day stop at Alpaca, target checked every 5 min
+    min_cost: 10               # skip fractional positions smaller than this ($)
 
 exits:
   intraday:                    # closed by 3:45 PM the same day

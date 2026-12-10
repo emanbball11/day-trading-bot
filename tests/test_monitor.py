@@ -104,3 +104,45 @@ def test_tick_slots(tmp_path, monkeypatch, cfg):
     assert t(15, 16)["slot"] == "monitor"        # 15:20 is past the entry window
     (tmp_path / "state" / "tick_session.json").unlink()
     assert t(15, 43)["slot"] == "done"           # close-out time
+
+
+class FracMonAPI(FakeAPI):
+    def __init__(self, price, stops):
+        pos = [{"symbol": "BIG", "qty": "0.5", "current_price": str(price), "market_value": str(price / 2),
+                "unrealized_pl": "0", "cost_basis": "200"}]
+        leg = {"id": "B1", "side": "buy", "created_at": "2026-12-08T15:00:00Z", "filled_qty": "0.5",
+               "filled_avg_price": "400", "filled_at": "2026-12-08T15:00:30Z", "status": "filled"}
+        super().__init__(pos, stops, {"dtb-x-BIG-f": leg})
+        self.sent = []
+
+    def submit_order(self, symbol, qty, side, type_, cid, limit_price=None, stop_price=None, time_in_force="day"):
+        self.sent.append((symbol, qty, side, type_, stop_price))
+        return {"id": "S9", "stop_price": str(stop_price), "qty": str(qty)}
+
+    def intraday_bars(self, *a, **k):
+        return {}
+
+    def daily_bars(self, *a, **k):
+        return {}
+
+
+def frac_trade():
+    journal.log("submitted", symbol="BIG", style="intraday", entry=400, stop=392, qty=0.5, risk_per_share=8,
+                fractional=True, target=416, proposal_id="x", legs=[{"leg": "f", "client_order_id": "dtb-x-BIG-f"}])
+
+
+def test_fractional_target_exit(tmp_path, monkeypatch, cfg):
+    patch(tmp_path, monkeypatch)
+    frac_trade()
+    api = FracMonAPI(417, [{"id": "S1", "symbol": "BIG", "type": "stop", "side": "sell", "stop_price": "392", "qty": "0.5"}])
+    rep = monitor.run(cfg, api, now=datetime(2026, 12, 8, 11, 0, tzinfo=ET))
+    assert api.flattened == ["BIG"] and any(a["action"] == "target_exit" for a in rep["actions"])
+
+
+def test_fractional_missing_stop_is_placed(tmp_path, monkeypatch, cfg):
+    patch(tmp_path, monkeypatch)
+    frac_trade()
+    api = FracMonAPI(401, [])
+    rep = monitor.run(cfg, api, now=datetime(2026, 12, 8, 11, 0, tzinfo=ET))
+    assert api.sent == [("BIG", 0.5, "sell", "stop", 392.0)]
+    assert not any("no stop" in a for a in rep["alerts"])

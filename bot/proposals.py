@@ -41,7 +41,10 @@ def enrich(api, ideas: list[Idea], extra: dict) -> None:
     """Fill in the numbers code measures itself (never taken from an agent): live spread, and the
     move since a catalyst headline."""
     from .catalysts import run_since
+    from .state import fractionable
+    frac = fractionable(api)
     for i in ideas:
+        i.fractionable = i.symbol in frac
         try:
             i.spread_pct = api.typical_spread_pct(i.symbol)
         except Exception:  # noqa: BLE001  unknown spread is rejected by the risk check
@@ -91,8 +94,10 @@ def to_markdown(p: dict) -> str:
                   "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
         for t in approved:
             d, i = t["decision"], t["idea"]
-            tps = " / ".join(f"{leg['qty']} @ {leg['take_profit']}" for leg in d["legs"])
-            lines.append(f"| {d['symbol']} | {d['style']} | {d['qty']} | {d['entry']} | {d['stop']} | {tps} | ${d['cost']:,.2f} "
+            tps = " / ".join(f"{leg['qty']:g} @ {leg['take_profit']}" for leg in d["legs"])
+            if d.get("fractional"):
+                tps += " (fractional; target checked every 5 min)"
+            lines.append(f"| {d['symbol']} | {d['style']} | {d['qty']:g} | {d['entry']} | {d['stop']} | {tps} | ${d['cost']:,.2f} "
                          f"| ${d['risk_dollars']:,.2f} | {i['conviction']}/10 |")
         lines.append("")
         for t in approved:

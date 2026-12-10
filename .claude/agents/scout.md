@@ -24,6 +24,10 @@ Tag each pick:
 - `swing`: a stronger trend or catalyst that could run into tomorrow (held at most 48 hours, and only
   overnight if it is in profit at 3:45 PM)
 
+Names with `fractional_only: true` cost more per share than the position cap allows; if fractional
+shares are switched on the bot buys a fraction of a share, and only for `intraday` trades. Tag them
+`intraday` or skip them.
+
 You may run `python -m bot data SYM` for a closer look.
 
 Reply with ONLY a JSON array, best first:

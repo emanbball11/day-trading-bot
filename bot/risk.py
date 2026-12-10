@@ -54,11 +54,12 @@ class Idea:
     spread_pct: float | None = None       # bid-ask spread as % of price, filled in by code from a live quote
     catalyst: str | None = None           # e.g. "insider_buy", "13d", "deal"; None = no big-money catalyst
     catalyst_run_pct: float | None = None  # % move since the catalyst headline, measured by code
+    fractionable: bool = False            # Alpaca allows fractional shares of it (filled in by code)
 
 
 @dataclass
 class Leg:
-    qty: int
+    qty: float
     take_profit: float
 
 
@@ -67,7 +68,9 @@ class Decision:
     symbol: str
     approved: bool
     reasons: list[str] = field(default_factory=list)
-    qty: int = 0
+    qty: float = 0
+    fractional: bool = False      # sized in fractional shares: plain limit buy + day stop, no bracket
+    target: float = 0.0           # fractional trades: take-profit the monitor checks every 5 minutes
     entry: float = 0.0
     stop: float = 0.0
     style: str = "intraday"
@@ -223,12 +226,41 @@ def evaluate(cfg: dict, st: AccountState, idea: Idea, today: date | None = None)
     sector_room = st.equity * acct["max_sector_pct"] / 100 - sector_now
     qty_sector = math.floor(max(sector_room, 0) / idea.entry)
     qty = min(qty_risk, qty_cap, qty_cash, qty_sector)
+    frac_qty = 0.0
     if qty < 1:
-        limits = {"risk budget": qty_risk, "position cap": qty_cap, "cash floor": qty_cash, "sector cap": qty_sector}
-        tight = min(limits, key=limits.get)
-        r.append(f"position rounds to 0 shares (limited by {tight})")
+        # Fractional shares only when one whole share is more than the position cap allows, the trade is
+        # intraday (closed by 3:45 PM, so a day-only stop always covers it), and Alpaca allows it.
+        fr = cfg["account"].get("fractional") or {}
+        raw = min(risk_budget / risk_ps, st.equity * acct["max_position_pct"] / 100 * mult / idea.entry,
+                  max(spendable, 0) / idea.entry, max(sector_room, 0) / idea.entry)
+        frac_qty = math.floor(raw * 1000) / 1000
+        if not fr.get("enabled"):
+            frac_qty = 0.0
+        elif idea.style != "intraday":
+            r.append("fractional shares are for intraday trades only")
+            frac_qty = 0.0
+        elif not idea.fractionable:
+            r.append("Alpaca does not allow fractional shares of this symbol")
+            frac_qty = 0.0
+        elif frac_qty * idea.entry < fr.get("min_cost", 10):
+            r.append(f"fractional position ${frac_qty * idea.entry:.2f} is below the ${fr.get('min_cost', 10)} minimum")
+            frac_qty = 0.0
+        if not frac_qty:
+            limits = {"risk budget": qty_risk, "position cap": qty_cap, "cash floor": qty_cash, "sector cap": qty_sector}
+            tight = min(limits, key=limits.get)
+            r.append(f"position rounds to 0 shares (limited by {tight})")
 
     if r:
+        return d
+
+    if frac_qty:
+        d.approved, d.fractional, d.qty = True, True, frac_qty
+        d.risk_per_share = round(risk_ps, 2)
+        d.risk_dollars = round(frac_qty * risk_ps, 2)
+        d.cost = round(frac_qty * idea.entry, 2)
+        d.target = round(first_tp, 2)
+        d.legs = [Leg(frac_qty, round(first_tp, 2))]
+        d.notes.append("fractional shares: stop rests at Alpaca as a day order, target checked every 5 minutes")
         return d
 
     d.approved = True

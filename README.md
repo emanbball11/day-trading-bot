@@ -48,6 +48,12 @@ trades by 48 hours. Earnings inside the hold are rejected. Big-money trades are 
 already ran 5% since the headline. **Daily stop at -5%** (no new entries, intraday positions closed),
 half size at 10% drawdown, **kill switch at 20% drawdown**, entries paused after an 8% 5-day loss.
 
+Whole shares by default. When one share costs more than the position cap allows (e.g. META, NVDA),
+`account.fractional.enabled` lets the bot buy a fraction of a share instead, for intraday trades only:
+a plain day limit buy, then a day stop order at Alpaca once it fills (Alpaca has no bracket orders for
+fractional shares), with the take-profit checked by the 5-minute monitor. If a stop can't be placed,
+the position is sold.
+
 Example at $500: risk budget $15. A $20 stock with a $19.60 stop risks $0.40 a share, so 37 shares by
 risk, but the 40% cap allows 10 ($200). Max loss $4. With tight stops the position cap usually binds
 first, so real risk per trade often lands between 0.8% and 1.5%.

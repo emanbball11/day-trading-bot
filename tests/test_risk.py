@@ -176,3 +176,32 @@ def test_trailing_stop(cfg):
     # never above 99% of price, never down
     assert trailing_stop(cfg, "intraday", 20.0, 20, 0.4, 21, 20.5, 0.001, 1.0, 20.5) == pytest.approx(20.3, abs=0.011)
     assert trailing_stop(cfg, "intraday", 20.4, 20, 0.4, 21, 20.2, 0.5, 1.0, 20.2) == 20.4
+
+
+def frac_cfg(cfg, on=True):
+    cfg["account"]["fractional"] = {"enabled": on, "min_cost": 10}
+    return cfg
+
+
+def test_fractional_only_for_expensive_intraday(cfg):
+    big = dict(entry=400, stop=392, target=420, fractionable=True)
+    assert not evaluate(frac_cfg(cfg, False), state(), idea(**big), TODAY).approved      # switched off
+    d = evaluate(frac_cfg(cfg), state(), idea(**big), TODAY)
+    assert d.approved and d.fractional, d.reasons
+    # 40% cap = $200 -> 0.5 shares; risk 0.5 x 8 = $4
+    assert d.qty == pytest.approx(0.5) and d.cost == pytest.approx(200) and d.risk_dollars == pytest.approx(4)
+    assert d.target == pytest.approx(416) and len(d.legs) == 1
+    swing = evaluate(cfg, state(), idea(entry=400, stop=380, target=440, fractionable=True, style="swing"), TODAY)
+    assert not swing.approved and any("intraday trades only" in r for r in swing.reasons)
+    assert not evaluate(cfg, state(), idea(entry=400, stop=392, target=420, fractionable=False), TODAY).approved
+    # whole shares still used whenever one share fits
+    d = evaluate(cfg, state(), idea(), TODAY)
+    assert d.approved and not d.fractional and d.qty == 10
+
+
+def test_fractional_respects_bear_halving_and_min_cost(cfg):
+    frac_cfg(cfg)
+    d = evaluate(cfg, state(regime_bull=False), idea(entry=400, stop=392, target=420, fractionable=True), TODAY)
+    assert d.approved and d.qty == pytest.approx(0.25)  # $100 in a bearish market
+    d = evaluate(cfg, state(cash=58), idea(entry=400, stop=392, target=420, fractionable=True), TODAY)
+    assert not d.approved and any("minimum" in r for r in d.reasons)  # $8 above the cash floor < $10 minimum

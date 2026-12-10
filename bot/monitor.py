@@ -7,6 +7,7 @@ daily-stop and close-out exits.
 """
 from __future__ import annotations
 
+import time as _time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -62,7 +63,7 @@ def run(cfg: dict, api: Alpaca, dry_run: bool = False, now: datetime | None = No
 
     for sym, t in trades.items():
         legs = [api.order_by_client_id(leg["client_order_id"]) for leg in t.get("legs", []) if leg.get("client_order_id")]
-        legs = [l for l in legs if l]
+        legs = [l for l in legs if l and l.get("side", "buy") == "buy"]  # entries only (fractional stops are sells)
         if not legs:
             continue
         # 1) entry expiry: unfilled entries are good for entry_order_ttl_minutes, never past window_end
@@ -121,6 +122,37 @@ def run(cfg: dict, api: Alpaca, dry_run: bool = False, now: datetime | None = No
         if hours >= ex["review_after_hours"]:
             info["flag"] = f"held {hours:.0f} hours; review"
         stops = [o for o in open_orders if o["symbol"] == sym and o["type"] in ("stop", "stop_limit") and o["side"] == "sell"]
+        if t.get("fractional"):
+            # No bracket for fractional shares: the take-profit is checked here, and the day stop is
+            # (re)placed whenever it is missing or doesn't cover the whole position.
+            target = t.get("target")
+            if target and price >= target:
+                if not dry_run:
+                    api.flatten(sym)
+                act("target_exit", symbol=sym, price=price, target=target)
+                continue
+            pos_qty = float(pos["qty"])
+            if not stops or abs(sum(float(o["qty"]) for o in stops) - pos_qty) > 1e-6:
+                level = max([float(o["stop_price"]) for o in stops] + [float(t.get("current_stop") or t["stop"])])
+                new = None
+                if not dry_run:
+                    for o in stops:
+                        api.cancel_order(o["id"])
+                    for _ in range(10):  # the old stop must be gone before a new one can hold the shares
+                        if not stops or not [o for o in api.orders("open", symbols=sym, nested=False) if o["side"] == "sell"]:
+                            break
+                        _time.sleep(0.5)
+                    try:
+                        new = api.submit_order(sym, pos_qty, "sell", "stop",
+                                               f"{CLIENT_PREFIX}{t.get('proposal_id', 'x')}-{sym}-s{now:%H%M}",
+                                               stop_price=level)
+                    except Exception as e:  # noqa: BLE001  never leave a position without a stop
+                        rep["alerts"].append(f"{sym}: could not place the fractional stop ({str(e)[:150]}); sold it")
+                        api.flatten(sym)
+                        act("no_stop_exit", symbol=sym, error=str(e)[:200])
+                        continue
+                act("stop_placed", symbol=sym, qty=pos_qty, stop=level)
+                stops = [new] if new else [{"id": "dry-run", "stop_price": level, "qty": pos_qty}]
         if not stops:
             rep["alerts"].append(f"{sym}: no stop order found at the broker")
             rep["positions"].append(info)

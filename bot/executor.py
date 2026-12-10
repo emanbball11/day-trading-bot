@@ -7,6 +7,7 @@ fresh risk check against the live account, price and spread right before the ord
 from __future__ import annotations
 
 import json
+import time as _time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -14,7 +15,7 @@ from . import journal
 from .alpaca import Alpaca
 from .proposals import PROPOSALS, REPO_PROPOSALS
 from .risk import Idea, evaluate
-from .state import CLIENT_PREFIX, build, regime
+from .state import CLIENT_PREFIX, build, fractionable, regime
 
 ET = ZoneInfo("America/New_York")
 
@@ -35,7 +36,35 @@ def pending_proposals(now: datetime, folder=None) -> list[dict]:
     return out
 
 
-def run(cfg: dict, api: Alpaca, dry_run: bool = False, now: datetime | None = None) -> dict:
+def place_fractional(api: Alpaca, sym: str, d, base: str, dry_run: bool, wait_s: float) -> list[dict]:
+    """Fractional entry: a day limit buy, then (once it fills) a day stop for the filled shares.
+
+    Alpaca takes no bracket orders on fractional shares, so the stop goes in separately as soon as the
+    buy fills. If it hasn't filled within wait_s, the monitor places the stop on its next pass.
+    """
+    if dry_run:
+        return [{"leg": "f", "qty": d.qty, "tp": d.target, "id": "dry-run"}]
+    o = api.submit_order(sym, d.qty, "buy", "limit", f"{base}-f", limit_price=d.entry)
+    legs = [{"leg": "f", "qty": d.qty, "tp": d.target, "id": o["id"], "client_order_id": o["client_order_id"]}]
+    deadline = _time.time() + wait_s
+    while True:
+        cur = api.order_by_client_id(f"{base}-f") or o
+        filled = float(cur.get("filled_qty") or 0)
+        if cur.get("status") == "filled" or _time.time() >= deadline:
+            break
+        _time.sleep(2)
+    if filled > 0:
+        try:
+            if cur.get("status") != "filled":
+                api.cancel_order(cur["id"])  # take what filled; the monitor resizes the stop if more fills
+            s = api.submit_order(sym, filled, "sell", "stop", f"{base}-s", stop_price=d.stop)
+            legs.append({"leg": "s", "qty": filled, "id": s["id"], "client_order_id": s["client_order_id"]})
+        except Exception as e:  # noqa: BLE001  the buy is live: journal it anyway; the monitor places the stop
+            legs.append({"leg": "s", "error": str(e)[:200]})
+    return legs
+
+
+def run(cfg: dict, api: Alpaca, dry_run: bool = False, now: datetime | None = None, wait_s: float = 60) -> dict:
     now = now or datetime.now(ET)
     today = now.date()
     report = {"time": now.isoformat(timespec="seconds"), "dry_run": dry_run, "placed": [], "skipped": []}
@@ -46,6 +75,7 @@ def run(cfg: dict, api: Alpaca, dry_run: bool = False, now: datetime | None = No
     if not todo:
         return report
     reg = regime(cfg, api)
+    frac = fractionable(api)
     for t in todo:
         st = build(cfg, api, reg)  # fresh every time: earlier orders in this run change the limits
         i = t["idea"]
@@ -65,13 +95,16 @@ def run(cfg: dict, api: Alpaca, dry_run: bool = False, now: datetime | None = No
             skip(f"price {price} is already at or below the stop {idea.stop}")
             continue
         idea.spread_pct = api.typical_spread_pct(sym)  # measured now by code, never taken from the proposal
+        idea.fractionable = sym in frac
         d = evaluate(cfg, st, idea, today)
         if not d.approved:
             skip("risk re-check failed: " + "; ".join(d.reasons))
             continue
         base = f"{CLIENT_PREFIX}{t['proposal_id']}-{sym}"
         placed = []
-        for n, leg in zip("ab", d.legs):
+        if d.fractional:
+            placed = place_fractional(api, sym, d, base, dry_run, wait_s)
+        for n, leg in zip("ab", [] if d.fractional else d.legs):
             if dry_run:
                 placed.append({"leg": n, "qty": leg.qty, "tp": leg.take_profit, "id": "dry-run"})
                 continue
@@ -80,7 +113,7 @@ def run(cfg: dict, api: Alpaca, dry_run: bool = False, now: datetime | None = No
                            "client_order_id": o["client_order_id"]})
         rec = {"symbol": sym, "proposal_id": t["proposal_id"], "style": d.style, "entry": d.entry, "stop": d.stop,
                "qty": d.qty, "risk_per_share": d.risk_per_share, "risk_dollars": d.risk_dollars,
-               "legs": placed, "sector": idea.sector, "thesis": idea.thesis, "catalyst": idea.catalyst,
+               "legs": placed, "fractional": d.fractional, "target": d.target or None, "sector": idea.sector, "thesis": idea.thesis, "catalyst": idea.catalyst,
                "spread_pct": idea.spread_pct, "notes": d.notes}
         report["placed"].append(rec)
         if not dry_run:

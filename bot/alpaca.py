@@ -86,6 +86,22 @@ class Alpaca:
         }
         return self._t("POST", "/v2/orders", json=body)
 
+    def submit_order(self, symbol, qty, side, type_, client_order_id, limit_price=None, stop_price=None,
+                     time_in_force="day") -> dict:
+        """A single order. Used for fractional trades, which Alpaca only takes as day orders, no brackets."""
+        body = {"symbol": symbol, "qty": f"{qty:g}", "side": side, "type": type_,
+                "time_in_force": time_in_force, "client_order_id": client_order_id}
+        if limit_price is not None:
+            body["limit_price"] = f"{limit_price:.2f}"
+        if stop_price is not None:
+            body["stop_price"] = f"{stop_price:.2f}"
+        return self._t("POST", "/v2/orders", json=body)
+
+    def fractionable(self) -> set[str]:
+        """Symbols Alpaca allows fractional orders on."""
+        assets = self._t("GET", "/v2/assets", params={"status": "active", "asset_class": "us_equity"})
+        return {a["symbol"] for a in assets if a.get("fractionable") and a.get("tradable")}
+
     def order_by_client_id(self, client_order_id: str) -> dict | None:
         try:
             return self._t("GET", "/v2/orders:by_client_order_id",
