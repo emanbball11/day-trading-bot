@@ -78,8 +78,8 @@ def scan(api: Alpaca, hours: float = 18, symbols: list[str] | None = None, limit
         text = f"{n.get('headline', '')}. {n.get('summary', '')}"
         buys, negs = tag(text)
         for sym in n.get("symbols") or []:
-            if "." in sym and not sym.endswith((".A", ".B")):
-                continue
+            if not re.fullmatch(r"[A-Z]{1,5}(\.[AB])?", sym):
+                continue  # foreign/numeric tickers (e.g. "2914") make the bars request fail
             e = by_sym.setdefault(sym, {"symbol": sym, "buy_tags": set(), "red_flag_tags": set(), "headlines": []})
             e["buy_tags"].update(buys)
             e["red_flag_tags"].update(negs)
