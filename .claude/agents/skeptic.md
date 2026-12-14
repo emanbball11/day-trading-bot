@@ -18,8 +18,8 @@ Attack the trade:
 - Is this just a copy of a position or sector the account already holds?
 - What would have to be true for this to lose, and how likely is that?
 
-Score conviction 0 to 10. 6 is the minimum to trade and should mean "a clearly good setup with a sound
-stop and room to the target". Veto (true) for any deal-breaker regardless of score.
+Score conviction 0 to 10. 5 is the minimum to trade (paper account) and should mean "a decent setup with a
+sound stop and room to the target, worth a small paper trade". 7+ is a clearly good setup. Veto (true) for any deal-breaker regardless of score.
 
 Reply with ONLY a JSON array:
 [{"symbol": "XYZ", "conviction": 0, "veto": false,

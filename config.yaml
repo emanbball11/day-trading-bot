@@ -62,11 +62,14 @@ circuit_breakers:
 entry:
   min_price: 5
   min_avg_dollar_volume: 20000000   # 20-day average, USD
-  min_relative_volume: 1.5          # today's volume pace vs normal
-  require_above_vwap: true
+  min_relative_volume: 1.2          # today's volume pace vs normal (was 1.5 until 2026-12-14)
+  up_rule: open_or_vwap             # open_or_vwap = up from today's open OR above VWAP (catches reversals);
+                                    # prior_close = up on the day (the original, stricter rule)
+  require_above_vwap: false         # true = VWAP is required on top of up_rule (the original setting)
   require_above_sma20: true
+  max_below_sma20_pct: 3            # trend filter: price may sit up to 3% under its 20-day average (was 0)
   min_reward_risk: 2.0
-  min_conviction: 6                 # skeptic's score out of 10
+  min_conviction: 5                 # skeptic's score out of 10 (was 6; lowered for paper trading)
   max_chase_pct: 0.5                # executor skips if price is this far above the limit
   max_spread_pct: 0.2               # bid-ask spread as % of price
   proposal_ttl_minutes: 10          # a proposal is only good this long

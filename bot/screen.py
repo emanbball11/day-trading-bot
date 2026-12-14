@@ -1,4 +1,4 @@
-"""The code half of the scout: filter the universe down to liquid names moving up today.
+"""The code half of the scout: filter the universe down to liquid names moving up intraday.
 
 Stage 1 uses cached daily history plus one live snapshot per symbol (cheap). Stage 2 pulls
 5-minute bars only for the survivors, then checks VWAP and relative volume and ranks.
@@ -46,11 +46,31 @@ def suggested_stops(cfg: dict, price: float, atr5: float | None, atr_daily: floa
     return out
 
 
+def up_rule_ok(rule: str, price: float, prior_close: float, day_open: float | None, vwap: float | None) -> bool:
+    """Is the stock moving the right way today?
+
+    prior_close:  up on the day (the original rule).
+    open_or_vwap: up from today's open OR above today's VWAP, which also lets in intraday reversals
+                  on red days. Unknown open/VWAP counts as a fail for that half.
+    """
+    if rule == "prior_close":
+        return price > prior_close
+    return bool((day_open and price > day_open) or (vwap and price > vwap))
+
+
+def trend_ok(en: dict, price: float, sma20: float) -> bool:
+    """Price above its 20-day average, or at most entry.max_below_sma20_pct under it."""
+    if not en.get("require_above_sma20", True):
+        return True
+    return price >= sma20 * (1 - float(en.get("max_below_sma20_pct", 0)) / 100)
+
+
 def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed: set[str] = frozenset(),
         now: datetime | None = None) -> dict:
     en, acct = cfg["entry"], cfg["account"]
     now = now or datetime.now(ET)
     today = now.date().isoformat()
+    up_rule = en.get("up_rule", "prior_close")
     uni = universe(cfg)
     extra = catalysts.watchlist(today, en.get("max_catalyst_adds", 3))  # names the catalyst analyst added from fresh news
     for sym, info in extra.items():
@@ -88,10 +108,15 @@ def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed
         if d["avg_dollar_volume_20d"] < en["min_avg_dollar_volume"]:
             counts["liquidity"] += 1
             continue
-        if price <= d["prior_close"]:
-            counts["not_up_today"] += 1
-            continue
-        if en.get("require_above_sma20", True) and price < d["sma20"]:
+        # Cheap first pass on the snapshot's daily bar (live feed); the 5-minute bars confirm below.
+        bar = snap.get("dailyBar") or {}
+        if up_rule == "open_or_vwap" and str(bar.get("t", ""))[:10] != today:
+            bar = {}  # no bar for today yet: let stage 2 decide
+        if up_rule == "prior_close" or bar:
+            if not up_rule_ok(up_rule, price, d["prior_close"], bar.get("o"), bar.get("vw")):
+                counts["not_up_today"] += 1
+                continue
+        if not trend_ok(en, price, d["sma20"]):
             counts["trend"] += 1
             continue
         stage1[sym] = (d, price, snap)
@@ -106,6 +131,9 @@ def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed
         i = intraday_summary(bars5.get(sym, []), today, price, d, en.get("opening_range_minutes", 15))
         if not i:
             counts["no_data"] += 1
+            continue
+        if not up_rule_ok(up_rule, price, d["prior_close"], i["day_open"], i["vwap"]):
+            counts["not_up_today"] += 1
             continue
         if (i["relative_volume"] or 0) < en["min_relative_volume"]:
             counts["relative_volume"] += 1
@@ -123,7 +151,8 @@ def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed
         if c["iex_spread_pct"] < 0:
             c["iex_spread_pct"] = None
         cat = (scores.get(sym) or {}).get("score", 0)
-        c["screen_score"] = round(i["gain_today_pct"] + 3 * i["relative_volume"]
+        move = max(i["gain_today_pct"], i["gain_from_open_pct"])  # a reversal off a gap down counts too
+        c["screen_score"] = round(move + 3 * i["relative_volume"]
                                   - 2 * max((i["pct_above_vwap"] or 0) - 4, 0) + cat, 2)
         passed.append(c)
     passed.sort(key=lambda x: -x["screen_score"])

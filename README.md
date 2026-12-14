@@ -28,8 +28,9 @@ orders, so selling never waits for a scan.
 **What it scans:** S&P 500 and Nasdaq-100 stocks (`data/universe.csv`), broad, sector, international and
 gold ETFs (`data/etfs.csv`; bond and commodity funds dropped as too slow), plus up to 3 catalyst names a
 day that pass the same filters. No leveraged or inverse funds, nothing under $5 or under $20M a day of
-trading. Stocks above 40% of bot equity per share are fractional-only (intraday). Hard filters: up on the day, above the 20-day average and
-today's VWAP, volume pace 1.5x normal or more. Rank: today's % gain + 3 x relative volume
+trading. Stocks above 40% of bot equity per share are fractional-only (intraday). Hard filters: up from today's open or above today's VWAP
+(so intraday reversals on red days count), no more than 3% under the 20-day average, volume pace 1.2x normal
+or more. Rank: the larger of today's % gain and % gain from the open + 3 x relative volume
 - 2 x max(% above VWAP - 4, 0) + catalyst score; top 20 with 4 ETF seats.
 
 **Data:** Alpaca's free plan gives real-time prices and quotes from IEX only, and SIP (all exchanges)
@@ -41,7 +42,7 @@ relative volume. A paid real-time plan removes the lag: set `data.intraday_delay
 
 3% max loss per trade (the hard ceiling), 40% max per position, 4 positions max (2 when SPY is below
 its 200-day average, at half size), 50% per sector, 10% cash floor, 6 new trades a day, entries only
-9:40 AM to 3:20 PM, bid-ask spread at most 0.2%, conviction 6+. Stops 1-3% (intraday) or 3-6% (swing),
+9:40 AM to 3:20 PM, bid-ask spread at most 0.2%, conviction 5+. Stops 1-3% (intraday) or 3-6% (swing),
 reward/risk 2+. Legs at +2R and +3R; stop to breakeven at +1R, then trails (2 x 5-min ATR intraday,
 1.5 x daily ATR swing). Entries expire after 10 minutes. Intraday trades are out by 3:45 PM; swing
 trades by 48 hours. Earnings inside the hold are rejected. Big-money trades are skipped if the price

@@ -111,5 +111,5 @@ def test_autonomous_refused_in_live(cfg):
 def test_approved_values(cfg):
     a, cb, en = cfg["account"], cfg["circuit_breakers"], cfg["entry"]
     assert (a["risk_per_trade_pct"], a["max_position_pct"], a["max_open_positions"], a["max_new_trades_per_day"]) == (3.0, 40, 4, 6)
-    assert (cb["daily_loss_stop_pct"], cb["drawdown_kill_switch_pct"], en["min_conviction"]) == (5, 20, 6)
+    assert (cb["daily_loss_stop_pct"], cb["drawdown_kill_switch_pct"], en["min_conviction"]) == (5, 20, 5)
     assert cfg["require_approval"] is False and cfg["mode"] == "paper"
