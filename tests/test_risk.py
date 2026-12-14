@@ -59,8 +59,8 @@ def test_stop_bands_by_style(cfg):
 
 def test_reward_risk_and_conviction(cfg):
     assert not evaluate(cfg, state(), idea(target=20.7), TODAY).approved
-    assert evaluate(cfg, state(), idea(conviction=6), TODAY).approved
-    assert not evaluate(cfg, state(), idea(conviction=5), TODAY).approved
+    assert evaluate(cfg, state(), idea(conviction=5), TODAY).approved
+    assert not evaluate(cfg, state(), idea(conviction=4), TODAY).approved
     assert not evaluate(cfg, state(), idea(skeptic_veto=True), TODAY).approved
 
 

@@ -82,6 +82,12 @@ def validate(cfg: dict) -> None:
     if "max_hold_hours" not in cfg["exits"]["swing"] or float(cfg["exits"]["swing"]["max_hold_hours"]) > 48:
         raise ConfigError("exits.swing.max_hold_hours must be set and at most 48")
     en = cfg["entry"]
+    if en.get("up_rule", "prior_close") not in ("prior_close", "open_or_vwap"):
+        raise ConfigError("entry.up_rule must be prior_close or open_or_vwap")
+    if not 0 <= float(en.get("max_below_sma20_pct", 0)) <= 10:
+        raise ConfigError("entry.max_below_sma20_pct must be between 0 and 10")
+    if int(en["min_conviction"]) < 5:
+        raise ConfigError("entry.min_conviction below hard floor 5")
     if parse_hhmm(en["window_start"]) >= parse_hhmm(en["window_end"]):
         raise ConfigError("entry.window_start must be before window_end")
     if parse_hhmm(en["window_end"]) >= parse_hhmm(cfg["exits"]["closeout_time"]):
