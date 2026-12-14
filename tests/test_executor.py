@@ -99,6 +99,7 @@ class FracAPI(FakeAPI):
 
 def frac_setup(tmp_path, monkeypatch, cfg, fill):
     cfg["account"]["fractional"] = {"enabled": True, "min_cost": 10}
+    cfg["exits"].pop("late_first_target_r", None)  # the test runs at any time of day; late targets tested in test_risk
     setup(tmp_path, monkeypatch, cfg, 399.9)
     p = next((tmp_path / "proposals").glob("*.json"))
     data = json.loads(p.read_text())

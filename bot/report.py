@@ -1,6 +1,7 @@
 """End-of-day report: what the bot bought, sold, won, lost and holds."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -114,6 +115,15 @@ def build(cfg: dict, api: Alpaca) -> str:
     L += ["## Scanning", "",
           f"{len(scans)} scans today; {reviewed} names reviewed by the agents; "
           f"{sum(1 for e in events if e['event'] == 'submitted')} trades placed." if scans else "No scans logged today.", ""]
+    gf = DATA / "reviews" / f"grades-{today.isoformat()}.json"
+    if gf.exists():  # written by `python -m bot grade` just before the report
+        g = json.loads(gf.read_text())["summary"]
+        L += ["## Hindsight check", "",
+              f"Replaying today's 5-minute bars: of {g['rejected_ideas']} rejected ideas, {g['rejected_that_would_have_won']} "
+              f"would have won and {g['rejected_that_would_have_lost']} would have lost. Of {g['candidates']} screen "
+              f"candidates bought blind with the screen's stop and target, {g['candidates_target_first']} hit the target, "
+              f"{g['candidates_stopped']} were stopped (average {g['candidates_avg_r']}R). "
+              f"Details in reviews/grades-{today.isoformat()}.md; lessons in lessons.md.", ""]
     L += ["## All-time record", "",
           f"{s['closed_trades']} closed trades" + (f", {s['win_rate_pct']}% winners, average {s['average_r']:+.2f}R, "
                                                     f"total ${s['total_pnl']:,.2f}, average hold {s['average_hours_held']} hours" if s["closed_trades"] else ""), "",

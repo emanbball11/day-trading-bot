@@ -13,11 +13,12 @@ trades and losing days; the limits are there so no streak can do serious damage.
 | Time | Task prompt | What happens |
 | --- | --- | --- |
 | 9:15 AM | `prompts/premarket-catalysts.md` | overnight headlines, insider buys, 13D/13G stakes and deals go into the day's catalyst scores and watchlist; regime checked |
-| 9:40 AM to 3:20 PM, every 10 min | `prompts/market-session.md` | monitor, then the code screen. Only names not reviewed today go to the agents (scout, chart analyst, news analyst, skeptic; catalyst analyst hourly), then the risk manager, then execute right away |
+| 9:40 AM to 3:20 PM, every 10 min | `prompts/market-session.md` | monitor, then the code screen. Only names not reviewed today go to the agents (scout, chart analyst, news analyst, skeptic; catalyst analyst hourly); a reviewed name returns after 60+ minutes if it makes a new high of day or reclaims VWAP, then the risk manager, then execute right away |
 | every 5 min between scans, only while something is held | `prompts/market-session.md` | `monitor --if-active`: fills, 10-minute entry expiry, trailing stops, 48h time exit, daily stop, news exits |
 | 3:45 PM | `prompts/closeout.md` | cancels unfilled entries, sells intraday trades, keeps only swing trades that are in profit or flat (max 2, max 50% of equity) |
 | 4:17 PM | `prompts/end-of-day-report.md` | records exits and closing equity, emails the daily report |
-| Sat 10 AM | `prompts/weekly-review.md` | grades the week's closed trades |
+| 4:17 PM (same run) | `prompts/end-of-day-report.md` | `bot grade` replays what each trade, rejected idea and screened name did next; new evidence goes into `lessons.md` |
+| Sat 10 AM | `prompts/weekly-review.md` | grades the week's trades, rejected ideas and screens; promotes or retires lessons; lists proposals for Ethan |
 | 1st Sat 11 AM | `prompts/monthly-review.md` | monthly stats, may open a PR proposing config changes (needs 30+ trades) |
 
 Scheduled tasks normally run at most once an hour, so the market session is one task per hour
@@ -43,7 +44,7 @@ relative volume. A paid real-time plan removes the lag: set `data.intraday_delay
 3% max loss per trade (the hard ceiling), 40% max per position, 4 positions max (2 when SPY is below
 its 200-day average, at half size), 50% per sector, 10% cash floor, 6 new trades a day, entries only
 9:40 AM to 3:20 PM, bid-ask spread at most 0.2%, conviction 5+. Stops 1-3% (intraday) or 3-6% (swing),
-reward/risk 2+. Legs at +2R and +3R; stop to breakeven at +1R, then trails (2 x 5-min ATR intraday,
+reward/risk 2+. Legs at +2R and +3R (first leg +1.5R for intraday entries from 11:00 AM); stop to breakeven at +1R, then trails (2 x 5-min ATR intraday,
 1.5 x daily ATR swing). Entries expire after 10 minutes. Intraday trades are out by 3:45 PM; swing
 trades by 48 hours. Earnings inside the hold are rejected. Big-money trades are skipped if the price
 already ran 5% since the headline. **Daily stop at -5%** (no new entries, intraday positions closed),

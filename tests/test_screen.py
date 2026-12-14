@@ -108,3 +108,37 @@ def test_screen_passes_reversal_and_rejects_fade(cfg, monkeypatch):
     assert out["counts"]["trend"] == 1
     rev = out["candidates"][0]
     assert rev["gain_today_pct"] < 0 < rev["gain_from_open_pct"]
+
+
+def test_reviewed_names_come_back_only_after_a_breakout(cfg, monkeypatch):
+    syms = ("NEWHI", "FLAT", "SOON")
+    uni = {s: {"symbol": s, "name": s, "sector": "Tech", "asset_type": "stock"} for s in syms}
+    monkeypatch.setattr(screen, "universe", lambda c: dict(uni))
+    monkeypatch.setattr(screen, "daily_history", lambda c, a, ss, today: {s: daily_bars() for s in ss})
+    monkeypatch.setattr(screen.catalysts, "watchlist", lambda day, n: {})
+    monkeypatch.setattr(screen.catalysts, "scores", lambda day: {})
+    cfg["account"]["fractional"]["enabled"] = False
+    day = TODAY + "T05:00:00Z"
+    snaps = {s: {"latestTrade": {"p": 102.5}, "dailyBar": {"t": day, "o": 100.0, "vw": 101.0}} for s in syms}
+    intraday = {s: bars5(100.0, 102.0, 30_000) for s in syms}
+    now = datetime(2026, 12, 14, 10, 42, tzinfo=ET)
+    seen = {
+        "NEWHI": {"date": TODAY, "time": "09:40", "price": 101.5, "day_high": 101.8, "vwap": 100.8},  # 102.5 > 101.8
+        "FLAT": {"date": TODAY, "time": "09:40", "price": 103.0, "day_high": 103.2, "vwap": 101.0},  # no new high
+        "SOON": {"date": TODAY, "time": "10:00", "price": 101.5, "day_high": 101.8, "vwap": 100.8},  # only 42 min
+    }
+    out = screen.run(cfg, FakeApi(snaps, intraday), 500.0, set(), seen, now=now)
+    assert [c["symbol"] for c in out["candidates"]] == ["NEWHI"]
+    assert "new high of day" in out["candidates"][0]["second_look"]
+    assert out["counts"]["reviewed_today"] == 2 and out["counts"]["returning"] == 1
+    # a plain set still means "skip all day"
+    out = screen.run(cfg, FakeApi(snaps, intraday), 500.0, set(), set(syms), now=now)
+    assert out["candidates"] == []
+
+
+def test_comeback_on_vwap_reclaim():
+    from bot.reviewed import comeback_reason
+    info = {"time": "10:00", "price": 99.0, "day_high": 104.0, "vwap": 100.0}
+    assert "reclaimed VWAP" in comeback_reason(info, 101.0, 100.5)
+    assert comeback_reason(info, 100.2, 100.5) is None
+    assert comeback_reason({"time": "10:00", "price": 101, "day_high": 104, "vwap": 100}, 102, 101) is None

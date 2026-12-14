@@ -155,7 +155,19 @@ def size_multiplier(cfg: dict, st: AccountState) -> tuple[float, list[str]]:
     return m, notes
 
 
-def evaluate(cfg: dict, st: AccountState, idea: Idea, today: date | None = None) -> Decision:
+def first_target_r(cfg: dict, style: str, at: time | None) -> float:
+    """First take-profit in R. Intraday entries after exits.late_target_after (11:00 ET) use the nearer
+    exits.late_first_target_r: hindsight grades showed far targets rarely get hit after mid-morning."""
+    ex = cfg["exits"]
+    late_r, after = ex.get("late_first_target_r"), ex.get("late_target_after")
+    if style == "intraday" and late_r and after and at is not None and at >= parse_hhmm(after):
+        return float(late_r)
+    return float(ex["first_target_r"])
+
+
+def evaluate(cfg: dict, st: AccountState, idea: Idea, today: date | None = None,
+             at: time | None = None) -> Decision:
+    """at = time of day (US Eastern) the entry would be placed; picks the first target (see first_target_r)."""
     today = today or date.today()
     acct, ex, en = cfg["account"], cfg["exits"], cfg["entry"]
     d = Decision(symbol=idea.symbol, approved=False, entry=round(idea.entry, 2), stop=round(idea.stop, 2),
@@ -182,7 +194,8 @@ def evaluate(cfg: dict, st: AccountState, idea: Idea, today: date | None = None)
         r.append(f"stop is {stop_pct:.2f}% away, max for {idea.style} is {band['max_stop_pct']}%")
     if stop_pct < band["min_stop_pct"] - 1e-9:
         r.append(f"stop is {stop_pct:.2f}% away, min for {idea.style} is {band['min_stop_pct']}%")
-    first_tp = idea.entry + ex["first_target_r"] * risk_ps
+    tp_r = first_target_r(cfg, idea.style, at)
+    first_tp = idea.entry + tp_r * risk_ps
     if idea.target is not None:
         rr = (idea.target - idea.entry) / risk_ps
         if rr < en["min_reward_risk"] - 1e-9:
@@ -261,8 +274,12 @@ def evaluate(cfg: dict, st: AccountState, idea: Idea, today: date | None = None)
         d.target = round(first_tp, 2)
         d.legs = [Leg(frac_qty, round(first_tp, 2))]
         d.notes.append("fractional shares: stop rests at Alpaca as a day order, target checked every 5 minutes")
+        if tp_r != ex["first_target_r"]:
+            d.notes.append(f"entry after {ex['late_target_after']} ET: target at +{tp_r:g}R instead of +{ex['first_target_r']:g}R")
         return d
 
+    if tp_r != ex["first_target_r"]:
+        d.notes.append(f"entry after {ex['late_target_after']} ET: first target at +{tp_r:g}R instead of +{ex['first_target_r']:g}R")
     d.approved = True
     d.qty = qty
     d.risk_per_share = round(risk_ps, 2)
@@ -277,11 +294,12 @@ def evaluate(cfg: dict, st: AccountState, idea: Idea, today: date | None = None)
     return d
 
 
-def evaluate_batch(cfg: dict, st: AccountState, ideas: list[Idea], today: date | None = None) -> list[Decision]:
+def evaluate_batch(cfg: dict, st: AccountState, ideas: list[Idea], today: date | None = None,
+                   at: time | None = None) -> list[Decision]:
     """Evaluate ideas best-conviction first, updating the state as each one is approved."""
     out = []
     for idea in sorted(ideas, key=lambda i: -i.conviction):
-        dec = evaluate(cfg, st, idea, today)
+        dec = evaluate(cfg, st, idea, today, at)
         out.append(dec)
         if dec.approved:
             st.positions = st.positions + [Position(idea.symbol, dec.cost, idea.sector)]

@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import catalysts, config, executor, journal, monitor, proposals, report, reviewed, screen
+from . import catalysts, config, executor, grade, journal, lessons, monitor, proposals, report, reviewed, screen
 from .alpaca import Alpaca
 from .config import ROOT
 from .paths import DATA
@@ -132,6 +132,12 @@ def main(argv=None) -> int:
     p.add_argument("--session-minutes", type=int, default=57)
     sub.add_parser("news-check", help="new headlines with red flags for held symbols since the last check")
     sub.add_parser("report", help="end-of-day report -> reports/<date>.md")
+    p = sub.add_parser("grade", help="after-the-fact grades of trades, ideas and screen candidates -> reviews/grades-<date>")
+    p.add_argument("--date", help="YYYY-MM-DD (default today, US Eastern)")
+    p.add_argument("--rollup", type=int, nargs="?", const=0, default=None,
+                   help="totals across graded days instead (optionally only the last N)")
+    p = sub.add_parser("lessons", help="print the lessons file the agents read every run")
+    p.add_argument("--path", action="store_true", help="print only the file's path")
     p = sub.add_parser("reviewed", help="record symbols the agents just reviewed (skipped for the rest of the day)")
     p.add_argument("symbols", nargs="+")
     a = ap.parse_args(argv)
@@ -143,6 +149,13 @@ def main(argv=None) -> int:
         return 0
     if a.cmd == "tick":
         out(tick(cfg, a.session_minutes))
+        return 0
+    if a.cmd == "lessons":
+        f = lessons.ensure()
+        sys.stdout.write(str(f) + "\n" if a.path else f.read_text())
+        return 0
+    if a.cmd == "grade" and a.rollup is not None:
+        out(grade.rollup(a.rollup or None))
         return 0
     if a.cmd == "reviewed":
         reviewed.mark(a.symbols, today_d)
@@ -167,7 +180,7 @@ def main(argv=None) -> int:
         reg = regime(cfg, api)
         st = build(cfg, api, reg)
         gates = portfolio_gates(cfg, st)
-        skip = reviewed.today_set(today_d)
+        skip = reviewed.today_info(today_d)
         res = screen.run(cfg, api, st.equity, {p.symbol for p in st.positions}, skip)
         journal.log("scan", passed=res["counts"]["passed"], new_candidates=len(res["candidates"]),
                     allowed=not gates)
@@ -230,6 +243,10 @@ def main(argv=None) -> int:
                 out(act | {"skipped": "nothing held and no open bot orders"})
                 return 0
         out(monitor.run(cfg, api, a.dry_run))
+    elif a.cmd == "grade":
+        g = grade.grade_day(cfg, api, a.date or today)
+        j, m = grade.write(g)
+        out({"summary": g["summary"], "json": str(j), "markdown": str(m)})
     elif a.cmd == "report":
         sys.stdout.write(report.build(cfg, api))
     return 0
