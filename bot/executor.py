@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from . import journal
 from .alpaca import Alpaca
 from .proposals import PROPOSALS, REPO_PROPOSALS
-from .risk import Idea, evaluate
+from .risk import Idea, clock_of, evaluate
 from .state import CLIENT_PREFIX, build, fractionable, regime
 
 ET = ZoneInfo("America/New_York")
@@ -96,7 +96,7 @@ def run(cfg: dict, api: Alpaca, dry_run: bool = False, now: datetime | None = No
             continue
         idea.spread_pct = api.typical_spread_pct(sym)  # measured now by code, never taken from the proposal
         idea.fractionable = sym in frac
-        d = evaluate(cfg, st, idea, today)
+        d = evaluate(cfg, st, idea, today, clock_of(now))
         if not d.approved:
             skip("risk re-check failed: " + "; ".join(d.reasons))
             continue

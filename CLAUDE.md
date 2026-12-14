@@ -35,7 +35,7 @@ code enforces the risk limits and is the only thing that places orders.
 - `python -m bot exit SYM --reason "..."`: sell one bot position at market (news exits only)
 - `python -m bot news-check`: new red-flag headlines for held symbols
 - `python -m bot tick --session-minutes 57`: wait for the next 5-minute mark; prints scan, monitor or done
-- `python -m bot reviewed SYM...`: mark symbols reviewed so later scans skip them for the rest of the day
+- `python -m bot reviewed SYM...`: mark symbols reviewed so later scans skip them (they come back after 60+ min only on a new high of day or a VWAP reclaim)
 - `python -m bot report`: end-of-day report -> `reports/<date>.md`
 - `python -m bot stats`: closed-trade statistics
 - `python -m bot grade [--date D]`: hindsight replay of a day's trades, ideas and screen candidates -> `reviews/grades-<date>.md`

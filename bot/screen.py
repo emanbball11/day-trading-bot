@@ -9,7 +9,7 @@ import json
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from . import catalysts
+from . import catalysts, reviewed
 from .alpaca import Alpaca, spread_pct
 from .indicators import daily_summary, intraday_summary
 from .paths import DATA
@@ -65,8 +65,10 @@ def trend_ok(en: dict, price: float, sma20: float) -> bool:
     return price >= sma20 * (1 - float(en.get("max_below_sma20_pct", 0)) / 100)
 
 
-def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed: set[str] = frozenset(),
+def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed: set[str] | dict = frozenset(),
         now: datetime | None = None) -> dict:
+    """recently_reviewed: a set (always skipped) or reviewed.today_info() (skipped unless the name earns a
+    second look; see reviewed.comeback_reason)."""
     en, acct = cfg["entry"], cfg["account"]
     now = now or datetime.now(ET)
     today = now.date().isoformat()
@@ -80,7 +82,9 @@ def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed
     max_affordable = equity * acct["max_position_pct"] / 100
     counts = {"universe": len(uni), "no_data": 0, "held": 0, "reviewed_today": 0, "price": 0,
               "too_expensive": 0, "liquidity": 0, "not_up_today": 0, "trend": 0, "relative_volume": 0,
-              "below_vwap": 0}
+              "below_vwap": 0, "returning": 0}
+    again_after = en.get("review_again_after_minutes")
+    returning: dict[str, dict] = {}
 
     frac = fractionable(api) if fractional_enabled(cfg) else set()
     hist = daily_history(cfg, api, symbols, today)
@@ -97,8 +101,11 @@ def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed
             counts["held"] += 1
             continue
         if sym in recently_reviewed:
-            counts["reviewed_today"] += 1
-            continue
+            info = recently_reviewed.get(sym) if isinstance(recently_reviewed, dict) else None
+            if not (info and again_after and reviewed.waited_enough(info, now, int(again_after))):
+                counts["reviewed_today"] += 1
+                continue
+            returning[sym] = info  # may come back; checked against today's bars below
         if price < en["min_price"]:
             counts["price"] += 1
             continue
@@ -132,6 +139,12 @@ def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed
         if not i:
             counts["no_data"] += 1
             continue
+        back = None
+        if sym in returning:
+            back = reviewed.comeback_reason(returning[sym], price, i.get("vwap"))
+            if not back:
+                counts["reviewed_today"] += 1
+                continue
         if not up_rule_ok(up_rule, price, d["prior_close"], i["day_open"], i["vwap"]):
             counts["not_up_today"] += 1
             continue
@@ -147,7 +160,8 @@ def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed
              "iex_spread_pct": round(spread_pct(snap.get("latestQuote") or {}) or -1, 3),
              "suggested": suggested_stops(cfg, price, i["atr5"], d["atr14_daily"]),
              "catalyst": scores.get(sym),
-             "fractional_only": price > max_affordable}
+             "fractional_only": price > max_affordable,
+             "second_look": back}  # set when a name reviewed earlier today came back (why)
         if c["iex_spread_pct"] < 0:
             c["iex_spread_pct"] = None
         cat = (scores.get(sym) or {}).get("score", 0)
@@ -157,6 +171,7 @@ def run(cfg: dict, api: Alpaca, equity: float, held: set[str], recently_reviewed
         passed.append(c)
     passed.sort(key=lambda x: -x["screen_score"])
     counts["passed"] = len(passed)
+    counts["returning"] = sum(1 for c in passed if c.get("second_look"))
     n_etf = en.get("max_etf_candidates", 4)
     etfs = [c for c in passed if c["asset_type"] == "etf"][:n_etf]
     stocks = [c for c in passed if c["asset_type"] != "etf"][: en["max_candidates"] - len(etfs)]

@@ -28,7 +28,7 @@ Do not commit state to git. Most passes should end at the screen with no agent w
       `python -m bot catalysts --hours 2` and use the **catalyst-analyst** subagent on the output.
    d. Use the **scout** subagent on the candidates file the screen printed, with the open slot count.
    e. Run `python -m bot reviewed <every symbol in that candidates file>` so later scans skip them
-      for the rest of the day. If the scout picked nothing, stop this pass.
+      (a name comes back after 60+ minutes only on a new high of day or a VWAP reclaim). If the scout picked nothing, stop this pass.
    f. Use the **chart-analyst** subagent on the scout's picks (with their style tags). Drop every "reject".
    g. Use the **news-analyst** subagent on the rest. ETFs have no earnings: `null` for `next_earnings`.
    h. For each remaining symbol, use the **skeptic** subagent in a separate call, giving it only the plan,

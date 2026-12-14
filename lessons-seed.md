@@ -41,7 +41,8 @@ cut conviction a second time for the regime alone. Evidence: 1 idea.
 ### L6 (chart) Intraday targets far away rarely get hit after mid-morning. watching
 Dec 11: 8 of 16 candidates were still open at the 3:45 close-out. On average they reached +1.6R at
 their best but ended at +0.65R. Targets hit came early (10:25 to 12:30). For entries after ~11:00,
-prefer a target at a nearby level you can show on the chart. Evidence: 1 day, 16 names.
+prefer a target at a nearby level you can show on the chart. The code now takes the first leg at
++1.5R for intraday entries from 11:00 (approved by Ethan 2026-12-14). Evidence: 1 day, 16 names.
 
 ### L7 (process) Check the catalyst file exists before the first scan. active
 Dec 11 the pre-market catalyst scan crashed (fixed in PR #1), so no idea had catalyst input all day. If
@@ -54,12 +55,11 @@ and the catalyst analyst before the scout. Evidence: Dec 11.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Dec 7-11 | 0 | - | 3 | 2 (AVGO +2.8R, XLRE +0.1R); MU would have lost 1R | +0.65R (16 names, Dec 11) | +0.45R (3) | +0.70R (13) |
 
-## Proposals for Ethan (not applied)
+## Proposals for Ethan
 
-- **Let a reviewed name come back later in the day.** Dec 11 every candidate was reviewed by 10:30; the
-  next 28 scans (10:40 to 3:20) sent nothing new to the agents. A name judged at 9:50 on one delayed
-  bar can't be looked at again at 11:00 when the picture is clearer. Idea: a reviewed name returns after
-  60-90 minutes if it makes a new high of day or reclaims VWAP. Code change in `bot/reviewed.py` and
-  the screen; needs Ethan's OK.
-- **Nearer first target late in the day** (see L6): e.g. first leg at +1.5R for entries after 11:00.
-  Config change; wait for 30+ graded samples.
+Approved and built 2026-12-14 (PR #4): a reviewed name comes back after 60 minutes on a new high of day
+or a VWAP reclaim (`entry.review_again_after_minutes`), and intraday entries from 11:00 ET take the
+first leg at +1.5R (`exits.late_first_target_r`). Grade both: do second-look names and late +1.5R
+targets do better than the old rules would have?
+
+Open: none yet.

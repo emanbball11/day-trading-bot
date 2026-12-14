@@ -180,7 +180,7 @@ def main(argv=None) -> int:
         reg = regime(cfg, api)
         st = build(cfg, api, reg)
         gates = portfolio_gates(cfg, st)
-        skip = reviewed.today_set(today_d)
+        skip = reviewed.today_info(today_d)
         res = screen.run(cfg, api, st.equity, {p.symbol for p in st.positions}, skip)
         journal.log("scan", passed=res["counts"]["passed"], new_candidates=len(res["candidates"]),
                     allowed=not gates)

@@ -205,3 +205,14 @@ def test_fractional_respects_bear_halving_and_min_cost(cfg):
     assert d.approved and d.qty == pytest.approx(0.25)  # $100 in a bearish market
     d = evaluate(cfg, state(cash=58), idea(entry=400, stop=392, target=420, fractionable=True), TODAY)
     assert not d.approved and any("minimum" in r for r in d.reasons)  # $8 above the cash floor < $10 minimum
+
+
+def test_nearer_first_target_after_11(cfg):
+    early = evaluate(cfg, state(), idea(), TODAY, time(10, 59))
+    late = evaluate(cfg, state(), idea(), TODAY, time(11, 0))
+    assert early.legs[0].take_profit == pytest.approx(20.8)   # 2R
+    assert late.legs[0].take_profit == pytest.approx(20.6)    # 1.5R
+    assert late.legs[1].take_profit == pytest.approx(21.2)    # runner unchanged at 3R
+    assert any("1.5R" in n for n in late.notes)
+    swing = evaluate(cfg, state(), idea(style="swing", stop=19.2, target=21.6), TODAY, time(13, 0))
+    assert swing.legs[0].take_profit == pytest.approx(20.0 + 2 * 0.8)  # swing keeps 2R

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .config import ROOT
 from .paths import DATA
-from .risk import AccountState, Decision, Idea, daily_loss_pct, drawdown_pct, evaluate_batch, portfolio_gates
+from .risk import AccountState, Decision, Idea, clock_of, daily_loss_pct, drawdown_pct, evaluate_batch, portfolio_gates
 
 ET = ZoneInfo("America/New_York")
 
@@ -64,7 +64,7 @@ def build(cfg: dict, st: AccountState, run_date: str, ideas: list[Idea], extra: 
                 "drawdown_pct": round(drawdown_pct(st), 2), "trades_today": st.trades_today,
                 "daily_loss_pct": round(daily_loss_pct(st), 2),
                 "regime": regime, "gates": portfolio_gates(cfg, st)}
-    decisions = evaluate_batch(cfg, st, ideas)
+    decisions = evaluate_batch(cfg, st, ideas, created_at.date(), clock_of(created_at))
     by_sym = {i.symbol: i for i in ideas}
     trades = []
     for d in decisions:

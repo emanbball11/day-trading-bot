@@ -122,7 +122,7 @@ def load_proposals(d: str) -> list[dict]:
 
 
 def load_candidates(d: str) -> list[dict]:
-    """First appearance of each candidate that day, with the scan time."""
+    """First appearance of each candidate that day (plus any second look), with the scan time."""
     seen, out = set(), []
     for f in sorted((DATA / "runs" / d).glob("candidates-*.json")):
         try:
@@ -130,8 +130,8 @@ def load_candidates(d: str) -> list[dict]:
         except (OSError, json.JSONDecodeError):
             continue
         for c in res.get("candidates", []):
-            if c["symbol"] in seen:
-                continue
+            if c["symbol"] in seen and not c.get("second_look"):
+                continue  # repeats of the same scan result; a second look is graded on its own
             seen.add(c["symbol"])
             out.append({**c, "_scan_time": res.get("time") or f.stem.split("-")[-1]})
     return out
@@ -186,7 +186,7 @@ def grade_day(cfg: dict, api, d: str) -> dict:
                            "sector": c.get("sector"), "price": c.get("price"), "gain_today_pct": c.get("gain_today_pct"),
                            "relative_volume": c.get("relative_volume"), "rsi5": c.get("rsi5"),
                            "pct_above_vwap": c.get("pct_above_vwap"), "catalyst": c.get("catalyst"),
-                           "became_idea": c["symbol"] in idea_syms, "reviewed": c["symbol"] in reviewed,
+                           "became_idea": c["symbol"] in idea_syms, "second_look": c.get("second_look"), "reviewed": c["symbol"] in reviewed,
                            "stop": stop, "target": target, "result": g})
 
     trades = []

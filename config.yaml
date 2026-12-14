@@ -39,6 +39,8 @@ exits:
     trail_atr_multiple: 1.5    # trailing stop = close - 1.5 x daily ATR
     max_hold_hours: 48         # sell at market 48 hours after the fill
   first_target_r: 2.0          # leg A take-profit at +2R
+  late_first_target_r: 1.5     # intraday entries from late_target_after on: leg A at +1.5R (Ethan, 2026-12-14;
+  late_target_after: "11:00"   # Dec 11 grades: far targets rarely hit after mid-morning). Runner leg unchanged.
   runner_target_r: 3.0         # leg B take-profit at +3R
   breakeven_after_r: 1.0       # once the high reaches +1R, stop moves to entry and starts trailing
   review_after_hours: 24       # flag for review after 24 hours
@@ -77,6 +79,8 @@ entry:
   window_start: "09:40"             # no new entries outside this window (US Eastern)
   window_end: "15:20"               # all unfilled entries are cancelled at this time
   opening_range_minutes: 15
+  review_again_after_minutes: 60   # a name the agents reviewed comes back after this long, but only if it made
+                                    # a new high of day since, or reclaimed VWAP after being below it (Ethan, 2026-12-14)
   max_candidates: 20                # names the code screen passes to Claude
   max_etf_candidates: 4             # of those, seats reserved for ETFs
   max_catalyst_adds: 3              # names the catalyst analyst may add from fresh news

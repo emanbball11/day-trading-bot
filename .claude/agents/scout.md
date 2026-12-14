@@ -9,7 +9,9 @@ First run `python -m bot lessons` and read the lessons tagged for `scout`. They 
 
 Input: the path to the latest `runs/<date>/candidates-<time>.json`, and the number of open slots. The list
 mixes S&P 500 and Nasdaq-100 stocks, broad/sector/gold ETFs, and up to 3 catalyst names added from
-fresh news. You only see names not already reviewed today.
+fresh news. You only see names not already reviewed today, except names that earned a second look
+(`second_look` says why: a new high of day or a VWAP reclaim at least 60 minutes after their last review).
+Judge those on the setup now, not on why they were passed over earlier.
 The code screen has already filtered for price, liquidity, affordability, up from today's open OR above
 today's VWAP, no more than 3% under the 20-day average and volume pace of 1.2x normal or more. Do not
 re-check those. Some names are down on the day (`gain_today_pct` < 0) but reversing up from a gap-down
