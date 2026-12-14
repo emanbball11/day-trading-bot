@@ -17,7 +17,8 @@ trades and losing days; the limits are there so no streak can do serious damage.
 | every 5 min between scans, only while something is held | `prompts/market-session.md` | `monitor --if-active`: fills, 10-minute entry expiry, trailing stops, 48h time exit, daily stop, news exits |
 | 3:45 PM | `prompts/closeout.md` | cancels unfilled entries, sells intraday trades, keeps only swing trades that are in profit or flat (max 2, max 50% of equity) |
 | 4:17 PM | `prompts/end-of-day-report.md` | records exits and closing equity, emails the daily report |
-| Sat 10 AM | `prompts/weekly-review.md` | grades the week's closed trades |
+| 4:17 PM (same run) | `prompts/end-of-day-report.md` | `bot grade` replays what each trade, rejected idea and screened name did next; new evidence goes into `lessons.md` |
+| Sat 10 AM | `prompts/weekly-review.md` | grades the week's trades, rejected ideas and screens; promotes or retires lessons; lists proposals for Ethan |
 | 1st Sat 11 AM | `prompts/monthly-review.md` | monthly stats, may open a PR proposing config changes (needs 30+ trades) |
 
 Scheduled tasks normally run at most once an hour, so the market session is one task per hour

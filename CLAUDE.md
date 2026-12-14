@@ -38,7 +38,16 @@ code enforces the risk limits and is the only thing that places orders.
 - `python -m bot reviewed SYM...`: mark symbols reviewed so later scans skip them for the rest of the day
 - `python -m bot report`: end-of-day report -> `reports/<date>.md`
 - `python -m bot stats`: closed-trade statistics
+- `python -m bot grade [--date D]`: hindsight replay of a day's trades, ideas and screen candidates -> `reviews/grades-<date>.md`
+- `python -m bot grade --rollup [N]`: totals across graded days (which rejections saved or cost money, agents vs screen)
+- `python -m bot lessons`: the lessons file every agent reads before it works
 - `python -m pytest -q`: tests
+
+## Learning loop
+Every evening `bot grade` replays what really happened after each decision; the journal-reviewer adds
+what it shows to `live-state/lessons.md`; the weekly review promotes, merges or retires lessons. Every
+agent reads the lessons before it works. Lessons are advice only: they never loosen a limit, and any
+change to code, `config.yaml` or agent instructions is proposed to Ethan, never applied by a run.
 
 ## Agents
 Subagents live in `.claude/agents/` (scout, chart-analyst, news-analyst, catalyst-analyst, skeptic,
